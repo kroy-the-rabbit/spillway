@@ -37,6 +37,7 @@ func newProfileClient(t *testing.T, objs ...client.Object) client.WithWatch {
 		WithScheme(s).
 		WithObjects(objs...).
 		WithStatusSubresource(&spillwayv1.SpillwayProfile{}).
+		WithIndex(&spillwayv1.SpillwayProfile{}, profileSourceFieldIdx, profileSourceIndexValues).
 		WithIndex(&corev1.Secret{}, secretProfileRefFieldIdx, func(obj client.Object) []string {
 			return profileRefFieldIndexValue(obj)
 		}).

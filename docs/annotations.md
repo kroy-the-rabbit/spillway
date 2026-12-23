@@ -72,7 +72,7 @@ stringData:
 ## Ownership and adoption
 
 - `spillway.kroy.io/force-adopt: "true"`
-    - Allows overwriting pre-existing unmanaged target objects and taking ownership
+    - Allows adopting unmanaged targets when the controller runs with `--allow-force-adopt`. Existing replicas and active annotation sources are protected.
     - Default behavior is to skip conflicting unmanaged objects
 
 The controller ignores this annotation unless it runs with `--allow-force-adopt` (Helm: `controller.allowForceAdopt=true`). Skipped conflicts are reported with a `ReplicationSkipped` event on the source.
@@ -85,7 +85,11 @@ The controller ignores this annotation unless it runs with `--allow-force-adopt`
 - `spillway.kroy.io/exclude-keys: "key1,key2"`
     - Blacklist: the listed data keys are omitted from replicas
 
-For typed Secrets, Spillway preserves the source `type` only when the projected payload still satisfies Kubernetes validation. For example, projecting only `tls.crt` from a `kubernetes.io/tls` Secret produces an `Opaque` replica; the replica stays `kubernetes.io/tls` only when both `tls.crt` and `tls.key` are present after projection.
+An explicitly blank or comma-only `include-keys` annotation copies zero keys. Remove the annotation to copy all keys or use `exclude-keys`.
+
+For TLS, SSH, basic auth and Docker registry Secrets, Spillway uses `Opaque` when projection removes required keys. For example, a replica containing only `tls.crt` has type `Opaque`.
+
+If a projection changes the Secret type or changes data on an immutable Secret or ConfigMap, Spillway replaces the replica it owns. Replacement gives the object a new UID and can briefly interrupt access. The replacement carries the existing TTL deadline. Ordinary updates keep the same UID.
 
 ```yaml
 apiVersion: v1
@@ -106,7 +110,7 @@ stringData:
 ## Replica TTL
 
 - `spillway.kroy.io/replica-ttl: "24h"`
-    - Go duration (e.g. `24h`, `168h`, `30m`). Replicas are stamped with an `expires-at` annotation at creation time.
+    - Go duration (e.g. `24h`, `168h`, `30m`). Spillway stamps `expires-at` on creation and schedules cleanup at expiry with a five-second clock-skew allowance, even when self-healing is disabled.
     - When the TTL elapses the replica is **permanently deleted**; it is **not recreated**. The expired namespace is recorded in `spillway.kroy.io/expired-namespaces` on the source object and skipped on all future reconciles.
     - To re-enable replication to an expired namespace: manually remove that namespace from the `expired-namespaces` annotation value, or delete the annotation entirely.
     - Removing `replica-ttl` from a source that has `expired-namespaces` recorded automatically clears the expired record and resumes replication on the next reconcile.

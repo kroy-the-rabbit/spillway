@@ -28,13 +28,17 @@ jobs:
       - name: Verify generated code and CRD manifests are current
         run: make check-generated
 
+      - name: Check storage migration error handling
+        run: bash hack/test-migrate-storage-version.sh
+
       - name: Install envtest assets
         run: |
           # Pick the envtest control plane that matches the k8s.io/client-go
           # minor version in go.mod (v0.30.x -> 1.30.x).
           K8S_MINOR="$(go list -m -f '{{.Version}}' k8s.io/client-go | sed -E 's/^v0\.([0-9]+)\..*/\1/')"
           echo "k8s.io/client-go minor: ${K8S_MINOR}"
-          ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@latest use "1.${K8S_MINOR}.x" -p path)"
+          RUNTIME_VERSION="$(go list -m -f '{{.Version}}' sigs.k8s.io/controller-runtime)"
+          ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@${RUNTIME_VERSION} use "1.${K8S_MINOR}.x" -p path)"
           echo "KUBEBUILDER_ASSETS=${ASSETS}" >> "$GITHUB_ENV"
           echo "KUBEBUILDER_ASSETS=${ASSETS}"
 
@@ -121,6 +125,12 @@ jobs:
       - name: Helm lint
         run: helm lint charts/spillway
 
+      - name: Check Helm value overrides
+        run: bash hack/test-chart.sh
+
+      - name: Render Kustomize deployment
+        run: kubectl kustomize config/default > /tmp/spillway-kustomize.yaml
+
       - name: Helm smoke render
         run: |
           helm template spillway charts/spillway \
@@ -181,6 +191,7 @@ jobs:
             --set image.repository="${IMAGE_REPOSITORY}" \
             --set image.tag="${IMAGE_TAG}" \
             --set image.pullPolicy=IfNotPresent \
+            --set controller.selfHealInterval=0 \
             --set metrics.serviceMonitor.enabled=false \
             --wait --timeout 5m
           kubectl rollout status deployment/spillway -n "${SPILLWAY_NAMESPACE}" --timeout=180s

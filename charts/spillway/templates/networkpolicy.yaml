@@ -16,16 +16,20 @@ spec:
     - Egress
     {{- end }}
   ingress:
+    {{- if ne (toString .Values.controller.healthProbeBindAddress) "0" }}
     # Allow liveness/readiness probes from the kubelet (node IP, no label selector available)
     - ports:
-        - port: 8081
+        - port: probes
           protocol: TCP
+    {{- end }}
+    {{- if ne (toString .Values.controller.metricsBindAddress) "0" }}
     # Allow metrics scrapes only from pods in the same namespace by default.
     - ports:
-        - port: 8080
+        - port: metrics
           protocol: TCP
       from:
         - podSelector: {}
+    {{- end }}
 {{- with .Values.networkPolicy.ingress }}
 {{ toYaml . | nindent 4 }}
 {{- end }}

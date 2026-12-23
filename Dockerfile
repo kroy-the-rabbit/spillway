@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.1 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.11 AS build
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -10,7 +10,7 @@ RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -ldflags="-s -w -X main.version=${VERSION}" \
+    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/spillway ./cmd/spillway
 
 FROM gcr.io/distroless/static:nonroot

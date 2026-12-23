@@ -643,7 +643,7 @@ func TestSecretReconcileSmoke_NamespaceConsent(t *testing.T) {
 	}
 }
 
-func newSecretSmokeClient(t *testing.T, objs ...client.Object) (client.Client, *runtime.Scheme) {
+func newSecretSmokeClient(t *testing.T, objs ...client.Object) (client.WithWatch, *runtime.Scheme) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {

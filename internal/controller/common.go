@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"sort"
 	"strings"
@@ -73,7 +74,7 @@ const (
 
 	// AnnotationAcceptFrom on a Namespace opts it in to receiving replicas
 	// only from whitelisted sources. Absent = accept all (backward compatible).
-	// Values: comma-separated "namespace" or "namespace:objectname" entries.
+	// Values: comma-separated Kind/namespace/name entries.
 	// Use "all" or "*" to explicitly accept from everywhere.
 	AnnotationAcceptFrom = "spillway.kroy.io/accept-from"
 
@@ -102,8 +103,12 @@ type targetSelector struct {
 }
 
 func parseTargetSelector(raw string) targetSelector {
+	return buildTargetSelector(strings.Split(raw, ","))
+}
+
+func buildTargetSelector(names []string) targetSelector {
 	sel := targetSelector{exact: map[string]struct{}{}}
-	for _, part := range strings.Split(raw, ",") {
+	for _, part := range names {
 		token := strings.TrimSpace(part)
 		if token == "" {
 			continue
@@ -157,7 +162,7 @@ type keyFilter struct {
 }
 
 func (f keyFilter) empty() bool {
-	return len(f.include) == 0 && len(f.exclude) == 0
+	return f.include == nil && len(f.exclude) == 0
 }
 
 func (f keyFilter) applyString(in map[string]string) map[string]string {
@@ -166,7 +171,7 @@ func (f keyFilter) applyString(in map[string]string) map[string]string {
 	}
 	out := make(map[string]string)
 	for k, v := range in {
-		if len(f.include) > 0 {
+		if f.include != nil {
 			if _, ok := f.include[k]; !ok {
 				continue
 			}
@@ -184,7 +189,7 @@ func (f keyFilter) applyBytes(in map[string][]byte) map[string][]byte {
 	}
 	out := make(map[string][]byte)
 	for k, v := range in {
-		if len(f.include) > 0 {
+		if f.include != nil {
 			if _, ok := f.include[k]; !ok {
 				continue
 			}
@@ -206,20 +211,32 @@ func (f keyFilter) applyBytes(in map[string][]byte) map[string][]byte {
 // replica type when projecting only part of a typed Secret payload.
 func projectSecretData(srcType corev1.SecretType, data map[string][]byte, kf keyFilter) (corev1.SecretType, map[string][]byte) {
 	projected := kf.applyBytes(data)
-	if srcType != corev1.SecretTypeTLS {
-		return srcType, projected
+	has := func(key string) bool {
+		_, ok := projected[key]
+		return ok
 	}
-	if _, hasCert := projected[corev1.TLSCertKey]; hasCert {
-		if _, hasKey := projected[corev1.TLSPrivateKeyKey]; hasKey {
-			return srcType, projected
-		}
+	valid := true
+	switch srcType {
+	case corev1.SecretTypeTLS:
+		valid = has(corev1.TLSCertKey) && has(corev1.TLSPrivateKeyKey)
+	case corev1.SecretTypeBasicAuth:
+		valid = has(corev1.BasicAuthUsernameKey) || has(corev1.BasicAuthPasswordKey)
+	case corev1.SecretTypeSSHAuth:
+		valid = has(corev1.SSHAuthPrivateKey)
+	case corev1.SecretTypeDockerConfigJson:
+		valid = has(corev1.DockerConfigJsonKey)
+	case corev1.SecretTypeDockercfg:
+		valid = has(corev1.DockerConfigKey)
 	}
-	return corev1.SecretTypeOpaque, projected
+	if !valid {
+		return corev1.SecretTypeOpaque, projected
+	}
+	return srcType, projected
 }
 
 func parseKeyFilter(obj metav1.Object) keyFilter {
 	ann := obj.GetAnnotations()
-	if raw := ann[AnnotationIncludeKeys]; raw != "" {
+	if raw, present := ann[AnnotationIncludeKeys]; present {
 		return keyFilter{include: parseKeySet(raw)}
 	}
 	if raw := ann[AnnotationExcludeKeys]; raw != "" {
@@ -307,20 +324,6 @@ func formatNamespaceSet(m map[string]struct{}) string {
 // the current clock, providing a buffer for clock skew between nodes.
 const replicaTTLGracePeriod = 5 * time.Second
 
-// replicaIsExpired returns true if the replica's expires-at annotation is in
-// the past (accounting for a small grace period to tolerate clock skew).
-func replicaIsExpired(obj metav1.Object) bool {
-	raw := obj.GetAnnotations()[AnnotationExpiresAt]
-	if raw == "" {
-		return false
-	}
-	t, err := time.Parse(time.RFC3339, raw)
-	if err != nil {
-		return false
-	}
-	return time.Now().After(t.Add(replicaTTLGracePeriod))
-}
-
 // ---------------------------------------------------------------------------
 // Namespace consent (accept-from)
 // ---------------------------------------------------------------------------
@@ -374,18 +377,6 @@ func checkNamespaceConsentWithKind(ns *corev1.Namespace, srcKind, srcNamespace, 
 	return false
 }
 
-func resolveTargetNamespacesWithoutConsent(
-	ctx context.Context,
-	c client.Client,
-	include targetSelector,
-	exclude targetSelector,
-	matchingSel labels.Selector,
-	sourceNamespace string,
-	opts Options,
-) ([]string, error) {
-	return resolveTargetNamespacesInternal(ctx, c, include, exclude, matchingSel, "", sourceNamespace, "", false, opts)
-}
-
 // ---------------------------------------------------------------------------
 // Namespace resolution
 // ---------------------------------------------------------------------------
@@ -401,50 +392,45 @@ func resolveTargetNamespaces(
 	sourceName string,
 	opts Options,
 ) ([]string, error) {
-	return resolveTargetNamespacesInternal(ctx, c, include, exclude, matchingSel, sourceKind, sourceNamespace, sourceName, true, opts)
+	candidates, err := resolveNamespaceCandidates(ctx, c, include, exclude, matchingSel, sourceNamespace, opts)
+	if err != nil {
+		return nil, err
+	}
+	var targets []string
+	for _, ns := range candidates {
+		if checkNamespaceConsentWithKind(ns, sourceKind, sourceNamespace, sourceName, opts.RequireNamespaceConsent) {
+			targets = append(targets, ns.Name)
+		}
+	}
+	sort.Strings(targets)
+	return targets, nil
 }
 
-func resolveTargetNamespacesInternal(
+// Keep the namespace snapshot used for selection so profiles can evaluate
+// per-source consent without fetching every matching namespace a second time.
+func resolveNamespaceCandidates(
 	ctx context.Context,
 	c client.Client,
-	include targetSelector,
-	exclude targetSelector,
+	include, exclude targetSelector,
 	matchingSel labels.Selector,
-	sourceKind string,
 	sourceNamespace string,
-	sourceName string,
-	enforceConsent bool,
 	opts Options,
-) ([]string, error) {
-	if include.empty() && matchingSel == nil {
-		return nil, nil
-	}
-
-	protectedNS := opts.effectiveProtectedNamespaces()
-
-	// Fast path: explicit namespace targets only (no globs/all/label selector).
+) ([]*corev1.Namespace, error) {
+	var out []*corev1.Namespace
 	if !include.all && len(include.globs) == 0 && matchingSel == nil {
-		out := make([]string, 0, len(include.exact))
-		for nsName := range include.exact {
-			if nsName == sourceNamespace {
-				continue
-			}
-			if exclude.matchesNamespace(nsName) {
+		for name := range include.exact {
+			if name == sourceNamespace || exclude.matchesNamespace(name) {
 				continue
 			}
 			var ns corev1.Namespace
-			if err := c.Get(ctx, types.NamespacedName{Name: nsName}, &ns); err != nil {
+			if err := c.Get(ctx, types.NamespacedName{Name: name}, &ns); err != nil {
 				if apierrors.IsNotFound(err) {
 					continue
 				}
 				return nil, err
 			}
-			if enforceConsent && !checkNamespaceConsentWithKind(&ns, sourceKind, sourceNamespace, sourceName, opts.RequireNamespaceConsent) {
-				continue
-			}
-			out = append(out, nsName)
+			out = append(out, &ns)
 		}
-		sort.Strings(out)
 		return out, nil
 	}
 
@@ -452,34 +438,13 @@ func resolveTargetNamespacesInternal(
 	if err := c.List(ctx, &nsList); err != nil {
 		return nil, err
 	}
-
-	out := make([]string, 0, len(nsList.Items))
+	protected := opts.effectiveProtectedNamespaces()
 	for i := range nsList.Items {
 		ns := &nsList.Items[i]
-		nsName := ns.Name
-		if nsName == sourceNamespace {
-			continue
+		if namespaceMatchesTargeting(ns, include, exclude, matchingSel, sourceNamespace, protected) {
+			out = append(out, ns)
 		}
-
-		nameMatch := include.matchesNamespace(nsName)
-		labelMatch := matchingSel != nil && matchingSel.Matches(labels.Set(ns.Labels))
-		if !nameMatch && !labelMatch {
-			continue
-		}
-
-		// Protected namespace guard: bypassed by explicit exact name OR label match.
-		if _, protected := protectedNS[nsName]; protected && !include.hasExact(nsName) && !labelMatch {
-			continue
-		}
-		if exclude.matchesNamespace(nsName) {
-			continue
-		}
-		if enforceConsent && !checkNamespaceConsentWithKind(ns, sourceKind, sourceNamespace, sourceName, opts.RequireNamespaceConsent) {
-			continue
-		}
-		out = append(out, nsName)
 	}
-	sort.Strings(out)
 	return out, nil
 }
 
@@ -586,7 +551,7 @@ func isManagedReplica(obj metav1.Object) bool {
 
 func matchesSource(obj metav1.Object, kind, namespace, name string) bool {
 	ann := obj.GetAnnotations()
-	return ann[AnnotationManagedBy] == ManagedByValue &&
+	return isManagedReplica(obj) && !isProfileReplica(obj) &&
 		ann[AnnotationSourceFrom] == sourceFromValue(kind, namespace, name)
 }
 
@@ -615,8 +580,12 @@ func removeFinalizer(obj client.Object) bool {
 	return true
 }
 
+// The cache can lag behind the API server. Never delete a replacement object
+// or a replica whose ownership changed since it was listed.
 func safeDelete(ctx context.Context, c client.Client, obj client.Object) error {
-	if err := c.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
+	uid, rv := obj.GetUID(), obj.GetResourceVersion()
+	preconditions := client.Preconditions{UID: &uid, ResourceVersion: &rv}
+	if err := c.Delete(ctx, obj, preconditions); err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 	return nil
@@ -765,7 +734,9 @@ func sourceObjectPredicate() predicate.Predicate {
 			return e.Object != nil && !isManagedReplica(e.Object)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return e.ObjectNew != nil && !isManagedReplica(e.ObjectNew)
+			// A profile also needs to drop a source that became a replica.
+			return e.ObjectNew != nil && (!isManagedReplica(e.ObjectNew) ||
+				(e.ObjectOld != nil && !isManagedReplica(e.ObjectOld)))
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
 			return e.Object != nil && !isManagedReplica(e.Object)
@@ -813,23 +784,11 @@ func namespaceEventPredicate() predicate.Predicate {
 			if !okOld || !okNew {
 				return false
 			}
-			return !mapsEqual(oldNS.Labels, newNS.Labels) || !mapsEqual(oldNS.Annotations, newNS.Annotations)
+			return !maps.Equal(oldNS.Labels, newNS.Labels) || !maps.Equal(oldNS.Annotations, newNS.Annotations)
 		},
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
-}
-
-func mapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -996,14 +955,17 @@ func sourceHasTargeting(obj metav1.Object) bool {
 		strings.TrimSpace(ann[AnnotationReplicateToMatching]) != ""
 }
 
-func ensureManagedOwnership(obj metav1.Object, desc sourceDescriptor, forceAdopt bool) error {
-	if obj.GetUID() == "" {
+func ensureManagedOwnership(obj client.Object, desc sourceDescriptor, forceAdopt bool) error {
+	if obj.GetUID() == "" && obj.GetResourceVersion() == "" {
 		return nil
 	}
 	if matchesSource(obj, desc.kind, desc.namespace, desc.name) {
 		return nil
 	}
-	if forceAdopt {
+	// Force adoption only applies to unmanaged objects. Taking an active
+	// source would also strand its replicas and finalizer.
+	if forceAdopt && !isManagedReplica(obj) && !isProfileReplica(obj) &&
+		!sourceHasTargeting(obj) && !controllerutil.ContainsFinalizer(obj, FinalizerName) {
 		return nil
 	}
 	return ownershipConflictError{
@@ -1014,8 +976,16 @@ func ensureManagedOwnership(obj metav1.Object, desc sourceDescriptor, forceAdopt
 	}
 }
 
+func matchesProfile(obj metav1.Object, profileRef string) bool {
+	ann := obj.GetAnnotations()
+	return isManagedReplica(obj) && ann[AnnotationProfileRef] == profileRef && ann[AnnotationSourceFrom] == ""
+}
+
 func ensureProfileOwnership(obj metav1.Object, objType, profileRef string) error {
-	if obj.GetAnnotations()[AnnotationProfileRef] == profileRef {
+	if obj.GetUID() == "" && obj.GetResourceVersion() == "" {
+		return nil
+	}
+	if matchesProfile(obj, profileRef) {
 		return nil
 	}
 	return ownershipConflictError{

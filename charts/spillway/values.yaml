@@ -71,9 +71,11 @@ controller:
   # -- Comma-separated annotation key prefixes that are never copied to replicas.
   # Overrides the built-in default list when set.
   annotationDenyPrefixes: ""
-  # -- Address for the Prometheus metrics endpoint.
+  # -- Address for the Prometheus metrics endpoint. Set to "0" to disable the
+  # listener, metrics Service, and ServiceMonitor.
   metricsBindAddress: ":8080"
-  # -- Address for the health and readiness probe endpoints.
+  # -- Address for the health and readiness probe endpoints. Set to "0" to
+  # disable the listener and all three Kubernetes probes.
   healthProbeBindAddress: ":8081"
 
 # -- Resource requests and limits for the controller container.

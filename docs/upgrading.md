@@ -4,7 +4,7 @@ This page covers the move to 1.0 and what you can rely on across the 1.x line.
 
 ## Upgrading to 1.0
 
-1.0 changes nothing about how replication works. The upgrade is the CRD version:
+Version 1.0 stores profiles at `spillway.kroy.io/v1`. Existing profiles can be migrated in place.
 
 1. Upgrade the chart as usual (`helm upgrade ... --version "${VERSION}"` with the 1.0 release version). The chart installs the CRD with both `v1` (storage) and `v1alpha1` (served, deprecated). Existing `SpillwayProfile` objects keep working; the API server converts between the two versions without a webhook because the schemas are identical.
 2. Update your manifests and GitOps sources from `apiVersion: spillway.kroy.io/v1alpha1` to `spillway.kroy.io/v1`. Until you do, `kubectl` prints a deprecation warning on every apply.
@@ -12,9 +12,16 @@ This page covers the move to 1.0 and what you can rely on across the 1.x line.
    ```bash
    hack/migrate-storage-version.sh
    ```
-   It rewrites every profile at the `v1` storage version and sets the CRD's `status.storedVersions` to `["v1"]`. It is idempotent.
+   It rewrites every profile at the `v1` storage version and sets the CRD's `status.storedVersions` to `["v1"]`. The script stops on read errors, write failures, or concurrent changes to the CRD. Resolve the error and rerun it safely.
 
 Rolling back to 0.6.x after step 3 requires re-adding `v1alpha1` to the CRD, so run step 3 once you are satisfied with 1.0.
+
+### Check replica behavior before upgrading
+
+- Remove any blank `include-keys` annotations intended to copy every key. A blank annotation now selects zero keys.
+- Point profiles at the original Secret or ConfigMap. Profiles skip sources that are themselves Spillway replicas and clean up their downstream copies.
+- Review projected typed Secrets and immutable replicas. If the projected Secret type or immutable data changes, Spillway replaces the managed replica. Clients must tolerate a brief absence and a new UID.
+- Check numeric Helm overrides. `controller.selfHealInterval=0` disables fallback reconciliation, and `podDisruptionBudget.maxUnavailable=0` prevents voluntary disruptions.
 
 ## Compatibility promise (1.x)
 

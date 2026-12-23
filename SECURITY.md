@@ -36,10 +36,7 @@ owners via admission policy (e.g. Kyverno or OPA Gatekeeper).
 
 ### Secrets readable by the controller
 
-The controller reads the full contents of annotated `Secret` objects in
-order to replicate them. Any process or service account that can impersonate
-the spillway controller service account, or can read its leader-election
-lease, gains indirect access to those secrets.
+The controller watches Secrets across the cluster, including objects without replication annotations. Principals that can act as its service account have the same access. Restrict who can impersonate the account or run workloads under it.
 
 **Recommendation:** Follow least-privilege for the controller's ServiceAccount
 and restrict which workloads can annotate Secrets in your cluster.
@@ -120,9 +117,7 @@ opt-in, run the controller with `--require-namespace-consent`. Namespaces
 must then set the `spillway.kroy.io/accept-from` annotation to receive
 replicas.
 
-Protected namespaces (default: `kube-system`) cannot be targeted by
-wildcard or label-selector replication unless named explicitly.
-Use `--protected-namespaces` to extend this list.
+Protected namespaces (default `kube-system`) are excluded from wildcard and glob matches. Explicit names and matching label selectors can still target them. Set `--protected-namespaces` to the full comma-separated list, including `kube-system` to retain the default.
 
 The `force-adopt` annotation is disabled by default. Enable it only with
 `--allow-force-adopt` and after reviewing admission policies to limit who

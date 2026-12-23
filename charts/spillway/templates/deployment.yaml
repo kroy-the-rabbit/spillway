@@ -1,3 +1,5 @@
+{{- $metrics := ne (toString .Values.controller.metricsBindAddress) "0" -}}
+{{- $probes := ne (toString .Values.controller.healthProbeBindAddress) "0" -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -42,7 +44,7 @@ spec:
             - --metrics-bind-address={{ .Values.controller.metricsBindAddress }}
             - --health-probe-bind-address={{ .Values.controller.healthProbeBindAddress }}
             - --sync-period={{ .Values.controller.syncPeriod }}
-            - --self-heal-interval={{ default "45s" .Values.controller.selfHealInterval }}
+            - --self-heal-interval={{ .Values.controller.selfHealInterval }}
             - --orphan-audit-interval={{ default "0s" .Values.controller.orphanAuditInterval }}
             - --require-namespace-consent={{ ternary "true" "false" .Values.controller.requireNamespaceConsent }}
             - --allow-force-adopt={{ ternary "true" "false" .Values.controller.allowForceAdopt }}
@@ -52,13 +54,20 @@ spec:
             {{- if .Values.controller.annotationDenyPrefixes }}
             - --annotation-deny-prefixes={{ .Values.controller.annotationDenyPrefixes }}
             {{- end }}
+          {{- if or $metrics $probes }}
           ports:
+            {{- if $metrics }}
             - name: metrics
-              containerPort: 8080
+              containerPort: {{ include "spillway.bindPort" .Values.controller.metricsBindAddress }}
               protocol: TCP
+            {{- end }}
+            {{- if $probes }}
             - name: probes
-              containerPort: 8081
+              containerPort: {{ include "spillway.bindPort" .Values.controller.healthProbeBindAddress }}
               protocol: TCP
+            {{- end }}
+          {{- end }}
+          {{- if $probes }}
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
           readinessProbe:
@@ -66,6 +75,7 @@ spec:
           {{- with .Values.startupProbe }}
           startupProbe:
             {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}

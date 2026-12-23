@@ -1,0 +1,7 @@
+# Only send module metadata and controller sources to the builder.
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/

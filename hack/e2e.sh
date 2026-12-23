@@ -66,7 +66,11 @@ assert_now() {
 }
 
 exists() { kubectl get "$1" -n "$2" "$3" >/dev/null 2>&1; }
-absent() { ! exists "$@"; }
+absent() {
+  local actual
+  actual="$(kubectl get "$1" -n "$2" "$3" --ignore-not-found -o name)" || return 1
+  [[ -z "$actual" ]]
+}
 
 # field <kind> <ns> <name> <jsonpath>
 field() { kubectl get "$1" -n "$2" "$3" -o jsonpath="$4" 2>/dev/null; }
@@ -242,6 +246,14 @@ assert_now "profile Secret does NOT appear in $EXCLUDED_NS (not matched by targe
 wait_until "profile status lists ${TARGET_NSS[*]} as replicated namespaces" \
   bash -c "kubectl get spillwayprofile -n '$SOURCE_NS' '$PROFILE_NAME' -o jsonpath='{.status.replicatedNamespaces}' | grep -q team-a && \
            kubectl get spillwayprofile -n '$SOURCE_NS' '$PROFILE_NAME' -o jsonpath='{.status.replicatedNamespaces}' | grep -q team-b"
+
+echo "== profile sources update without changing the profile"
+kubectl patch configmap -n "$SOURCE_NS" "$PROFILE_CM" --type merge \
+  -p '{"data":{"LOG_LEVEL":"debug"}}' >/dev/null
+for ns in "${TARGET_NSS[@]}"; do
+  wait_until "profile ConfigMap in $ns follows source changes" \
+    data_equals configmap "$ns" "$PROFILE_CM" LOG_LEVEL debug
+done
 
 echo "== SpillwayProfile deletion removes its replicas"
 kubectl delete spillwayprofile -n "$SOURCE_NS" "$PROFILE_NAME" >/dev/null

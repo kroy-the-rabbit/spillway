@@ -27,7 +27,7 @@ type reconcileConfig[T client.Object] struct {
 	replicaSourceFieldIdx string
 
 	// applyData copies type-specific data fields from src into target.
-	// It is called inside the CreateOrUpdate mutate function.
+	// It is called inside the writeReplica mutate function.
 	applyData func(src, target T, kf keyFilter)
 
 	// newObject returns a new empty object of type T.
@@ -52,10 +52,18 @@ func reconcileObject[T client.Object](
 	cfg reconcileConfig[T],
 	src T,
 ) (ctrl.Result, error) {
+	desc := sourceDescriptor{
+		kind:      cfg.kind,
+		namespace: src.GetNamespace(),
+		name:      src.GetName(),
+	}
+
+	// A broken selector must never strand a terminating source on our finalizer.
+	deleting := !src.GetDeletionTimestamp().IsZero()
 	selector := listTargetSelector(src)
 	excludeSelector := listExcludeSelector(src)
 	matchingSel, err := listMatchingSelector(src)
-	if err != nil {
+	if err != nil && !deleting {
 		recordReplicationOutcome(cfg.kind, modeAnnotation, "invalid_selector", 1)
 		log.Info("invalid replicate-to-matching selector; skipping until annotation is fixed", "error", err.Error())
 		if recorder != nil {
@@ -64,34 +72,13 @@ func reconcileObject[T client.Object](
 		}
 		return ctrl.Result{}, nil
 	}
-	desc := sourceDescriptor{
-		kind:      cfg.kind,
-		namespace: src.GetNamespace(),
-		name:      src.GetName(),
-	}
-
-	if !src.GetDeletionTimestamp().IsZero() {
+	if deleting || (selector.empty() && matchingSel == nil) {
 		if controllerutil.ContainsFinalizer(src, FinalizerName) {
 			if _, err := cleanupReplicas(ctx, c, log, cfg, desc, nil); err != nil {
 				return ctrl.Result{}, err
 			}
 			removeFinalizer(src)
-			if err := c.Update(ctx, src); err != nil {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{}, nil
-	}
-
-	if selector.empty() && matchingSel == nil {
-		if controllerutil.ContainsFinalizer(src, FinalizerName) {
-			if _, err := cleanupReplicas(ctx, c, log, cfg, desc, nil); err != nil {
-				return ctrl.Result{}, err
-			}
-			removeFinalizer(src)
-			if err := c.Update(ctx, src); err != nil {
-				return ctrl.Result{}, err
-			}
+			return ctrl.Result{}, client.IgnoreNotFound(c.Update(ctx, src))
 		}
 		return ctrl.Result{}, nil
 	}
@@ -135,6 +122,7 @@ func reconcileObject[T client.Object](
 
 	expiredNS := parseExpiredNamespaces(src)
 	var newlyExpired []string
+	var nextExpiry time.Time
 
 	desired := map[string]struct{}{}
 	changedCount := 0
@@ -142,54 +130,46 @@ func reconcileObject[T client.Object](
 	var errs []error
 
 	for _, ns := range targets {
-		// Skip namespaces where the TTL has already permanently expired.
-		if hasTTL {
-			if _, ok := expiredNS[ns]; ok {
-				continue
-			}
-			// Check if an existing replica has just expired.
-			existing := cfg.newObject()
-			existing.SetName(src.GetName())
-			existing.SetNamespace(ns)
-			if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: src.GetName()}, existing); err == nil {
-				if replicaIsExpired(existing) {
-					auditLog(log, auditExpire, modeAnnotation,
-						cfg.kind, src.GetNamespace(), src.GetName(), ns,
-						"replica TTL elapsed; marking namespace permanently expired")
-					newlyExpired = append(newlyExpired, ns)
-					continue // leave out of desired; cleanup will delete it
-				}
-			}
+		if _, expired := expiredNS[ns]; hasTTL && expired {
+			continue
 		}
-
 		desired[ns] = struct{}{}
 
 		target := cfg.newObject()
 		target.SetName(src.GetName())
 		target.SetNamespace(ns)
-		op, syncErr := controllerutil.CreateOrUpdate(ctx, c, target, func() error {
+		op, syncErr := writeReplica(ctx, c, target, func() error {
 			if err := ensureManagedOwnership(target, desc, forceAdopt); err != nil {
 				return err
 			}
-			lbls := copyStringMap(src.GetLabels())
-			if lbls == nil {
-				lbls = map[string]string{}
+			// Check the very same object that passed the ownership check.
+			// An adopted object starts a fresh TTL, regardless of its annotations.
+			var expiry time.Time
+			if hasTTL {
+				if matchesSource(target, desc.kind, desc.namespace, desc.name) {
+					expiry, _ = time.Parse(time.RFC3339, target.GetAnnotations()[AnnotationExpiresAt])
+				}
+				now := time.Now()
+				if expiry.IsZero() {
+					expiry = now.Add(ttl).UTC()
+				}
+				deadline := expiry.Add(replicaTTLGracePeriod)
+				if !deadline.After(now) {
+					newlyExpired = append(newlyExpired, ns)
+					// Leave the target unchanged until the source update succeeds.
+					return nil
+				}
+				if nextExpiry.IsZero() || deadline.Before(nextExpiry) {
+					nextExpiry = deadline
+				}
 			}
+			lbls := copyStringMap(src.GetLabels())
 			lbls[LabelManagedBy] = ManagedByValue
 			target.SetLabels(lbls)
-			// Preserve existing expires-at before overwriting annotations.
-			existingExpiry := target.GetAnnotations()[AnnotationExpiresAt]
 			target.SetAnnotations(desc.targetAnnotations(src.GetAnnotations(), cfg.Opts.effectiveAnnotationDenyPrefixes()))
 			cfg.applyData(src, target, kf)
-			// Stamp or preserve TTL expiry.
 			if hasTTL {
-				ann := target.GetAnnotations()
-				if existingExpiry != "" {
-					ann[AnnotationExpiresAt] = existingExpiry
-				} else {
-					ann[AnnotationExpiresAt] = time.Now().Add(ttl).Format(time.RFC3339)
-				}
-				target.SetAnnotations(ann)
+				target.GetAnnotations()[AnnotationExpiresAt] = expiry.Format(time.RFC3339Nano)
 			}
 			return nil
 		})
@@ -219,13 +199,6 @@ func reconcileObject[T client.Object](
 		}
 	}
 
-	deletedCount, err := cleanupReplicas(ctx, c, log, cfg, desc, desired)
-	if err != nil {
-		errs = append(errs, err)
-	} else {
-		changedCount += deletedCount
-	}
-
 	// Prune expiredNS of namespaces that no longer exist in the cluster.
 	var prunedExpiredNS bool
 	for ns := range expiredNS {
@@ -250,8 +223,22 @@ func reconcileObject[T client.Object](
 		}
 		src.SetAnnotations(ann)
 		if updateErr := c.Update(ctx, src); updateErr != nil {
+			// Keep the replica as evidence of expiry across conflicts and retries.
 			errs = append(errs, updateErr)
+		} else {
+			for _, ns := range newlyExpired {
+				delete(desired, ns)
+				auditLog(log, auditExpire, modeAnnotation, cfg.kind, desc.namespace, desc.name, ns,
+					"replica TTL elapsed; namespace marked permanently expired")
+			}
 		}
+	}
+
+	deletedCount, err := cleanupReplicas(ctx, c, log, cfg, desc, desired)
+	if err != nil {
+		errs = append(errs, err)
+	} else {
+		changedCount += deletedCount
 	}
 
 	if len(errs) == 0 {
@@ -275,6 +262,14 @@ func reconcileObject[T client.Object](
 	result := ctrl.Result{}
 	if len(errs) == 0 && selfHealInterval > 0 {
 		result.RequeueAfter = selfHealInterval
+	}
+	// Expiry is independent of the optional self-heal timer. RequeueAfter
+	// must be positive even if other targets took us past the deadline.
+	if len(errs) == 0 && !nextExpiry.IsZero() {
+		untilExpiry := max(time.Until(nextExpiry), time.Nanosecond)
+		if result.RequeueAfter == 0 || untilExpiry < result.RequeueAfter {
+			result.RequeueAfter = untilExpiry
+		}
 	}
 	return result, errors.Join(errs...)
 }

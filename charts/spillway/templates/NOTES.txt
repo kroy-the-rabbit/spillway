@@ -20,7 +20,7 @@ Supported values for spillway.kroy.io/replicate-to:
   team-*         - glob pattern
   payments,prod  - explicit comma-separated namespaces
 
-{{- if .Values.metrics.service.enabled }}
+{{- if and .Values.metrics.service.enabled (ne (toString .Values.controller.metricsBindAddress) "0") }}
 
 Metrics are available on:
   http://{{ include "spillway.fullname" . }}-metrics.{{ .Release.Namespace }}.svc:{{ .Values.metrics.service.port }}/metrics

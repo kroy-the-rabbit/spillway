@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-22
+
+### Fixed
+
+- Profiles watch referenced Secrets and ConfigMaps directly. Failed reads and writes preserve in-scope replicas while cleanup still removes revoked targets. Unchanged status no longer triggers writes.
+- TTL cleanup runs with self-healing disabled and records permanent expiry before deletion. Invalid label selectors no longer block finalizer cleanup.
+- Partial SSH, basic auth, and Docker registry Secret projections use `Opaque` when required keys are missing. If a key filter changes the Secret type or immutable data, Spillway replaces its replica so excluded keys are removed. Replacement changes the UID and can briefly interrupt access.
+- The migration script stops on failed reads, rewrites, or concurrent CRD changes before it can incorrectly remove a stored version.
+- Helm respects zero values for self-healing and disruption budgets. Pod and NetworkPolicy ports follow custom bind addresses, and disabled listeners omit their associated resources.
+- The default Kustomize deployment renders under standard load restrictions.
+
+### Security
+
+- Upgraded Go to 1.26.11, Kubernetes libraries to 0.37.4, controller-runtime to 0.25.3, and `golang.org/x/net` to 0.65.0.
+- Replica deletion checks the observed UID and resource version. Force adoption skips other replicas and active annotation sources. Profiles ignore managed replicas as sources.
+- An explicitly blank `include-keys` annotation copies zero keys. Remove the annotation to restore unrestricted projection.
+
 ## [1.0.0-rc.1] - 2026-09-22
 
 ### Added
@@ -166,7 +183,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reconcile cleanup now uses an indexed, bounded List instead of scanning all objects cluster-wide, improving scalability on clusters with many replicas.
 - RBAC updated for the `spillwayprofiles` resource in both the Kustomize manifests and the Helm chart; the release pipeline and Helm chart defaults now use `appVersion`-derived image tags.
 
-[Unreleased]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/kroy-the-rabbit/spillway/compare/v0.6.0...v1.0.0-rc.1
 [0.6.0]: https://github.com/kroy-the-rabbit/spillway/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/kroy-the-rabbit/spillway/compare/v0.5.0...v0.5.1

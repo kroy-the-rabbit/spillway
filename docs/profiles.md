@@ -55,7 +55,8 @@ Validation is enforced by the CRD schema and CEL rules, so an invalid profile is
 
 The profile reconciler:
 
-- Creates/updates replicas in all matching namespaces as data changes.
+- Watches each referenced Secret and ConfigMap for creation, changes, and deletion, even with `--self-heal-interval=0`.
+- Skips managed replicas as sources. A missing source triggers cleanup of its replicas. A temporary read or write failure preserves replicas still in scope and schedules a retry.
 - Removes replicas from namespaces that no longer match (or when the profile is deleted).
 - Enforces namespace `accept-from` consent annotations per source object. Profile sources appear in `accept-from` as `Kind/profileNamespace/sourceName`.
 - Refuses to overwrite pre-existing unmanaged objects or annotation-managed replicas.
@@ -63,15 +64,15 @@ The profile reconciler:
 
 Profile replicas carry `spillway.kroy.io/profile-ref` and are independent of annotation-based cleanup. The two mechanisms never interfere with each other.
 
-Protected namespaces (`kube-system` by default) are skipped for globs and selectors, exactly as for annotations.
+Protected namespaces (`kube-system` by default) are skipped for globs and `all`. An explicit name or a matching label selector can include them.
 
 ## Status
 
 | Field | Description |
 |-------|-------------|
-| `status.replicatedNamespaces` | Namespaces currently receiving replicas from this profile. |
-| `status.conditions[type=SourcesAvailable]` | `True` (`AllSourcesFound`) when every listed source exists in the profile namespace; `False` (`SourceMissing`) otherwise. |
-| `status.conditions[type=Ready]` | `True` (`SyncSucceeded`) when the last reconcile wrote every replica without error; `False` (`SyncFailed`) otherwise. |
+| `status.replicatedNamespaces` | Namespaces with at least one successfully reconciled replica in the last pass. |
+| `status.conditions[type=SourcesAvailable]` | `True` when every source is available, `False` for missing or already managed sources, and `Unknown` on a source read error. |
+| `status.conditions[type=Ready]` | `True` when the last sync completed without errors, including when sources were missing. Check `SourcesAvailable` separately. |
 
 ```bash
 kubectl get swp -n platform

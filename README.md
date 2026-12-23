@@ -41,7 +41,7 @@ The website is published from the `docs/` directory by `.github/workflows/deploy
 ### Ownership and adoption
 
 - `spillway.kroy.io/force-adopt: "true"`
-  - Allows overwriting pre-existing unmanaged target objects and taking ownership
+  - Allows adopting unmanaged targets when the controller runs with `--allow-force-adopt`. Existing replicas and active annotation sources are protected.
   - Default behavior is to skip conflicting unmanaged objects
 
 ### Key projection
@@ -52,16 +52,16 @@ The website is published from the `docs/` directory by `.github/workflows/deploy
 - `spillway.kroy.io/exclude-keys: "key1,key2"`
   - Blacklist: the listed data keys are omitted from replicas
 
-For typed Secrets, Spillway preserves the source `type` only when the projected
-payload still satisfies Kubernetes validation. For example, projecting only
-`tls.crt` from a `kubernetes.io/tls` Secret produces an `Opaque` replica; the
-replica stays `kubernetes.io/tls` only when both `tls.crt` and `tls.key` are
-present after projection.
+An explicitly blank or comma-only `include-keys` annotation copies zero keys. Remove the annotation to copy all keys or use `exclude-keys`.
+
+For TLS, SSH, basic auth and Docker registry Secrets, Spillway uses `Opaque` when projection removes required keys. For example, a replica containing only `tls.crt` has type `Opaque`.
+
+If a projection changes the Secret type or changes data on an immutable Secret or ConfigMap, Spillway replaces the replica it owns. Replacement gives the object a new UID and can briefly interrupt access. The replacement carries the existing TTL deadline. Ordinary updates keep the same UID.
 
 ### Replica TTL
 
 - `spillway.kroy.io/replica-ttl: "24h"`
-  - Go duration (e.g. `24h`, `168h`, `30m`). Replicas are stamped with an `expires-at` annotation at creation time.
+  - Go duration (e.g. `24h`, `168h`, `30m`). Spillway stamps `expires-at` on creation and schedules cleanup at expiry with a five-second clock-skew allowance, even when self-healing is disabled.
   - When the TTL elapses the replica is **permanently deleted** — it is **not recreated**. The expired namespace is recorded in `spillway.kroy.io/expired-namespaces` on the source object and skipped on all future reconciles.
   - To re-enable replication to an expired namespace: manually remove that namespace from the `expired-namespaces` annotation value, or delete the annotation entirely.
   - Removing `replica-ttl` from a source that has `expired-namespaces` recorded automatically clears the expired record and resumes replication on the next reconcile.
@@ -85,7 +85,7 @@ Replicas are marked with:
 ## Behavior notes
 
 - Source labels are copied to replicas (annotation-based mode).
-- Spillway-specific annotations are not copied to replicas; non-Spillway annotations are copied.
+- Spillway copies annotations except for its own controls and [denied prefixes](https://spillway.kroy.io/operations/#annotation-filtering).
 - Spillway ignores already managed replicas as reconciliation sources (prevents loops).
 - `kube-system` is protected by default for `all`/glob name targeting.
 - Explicitly naming `kube-system` in `replicate-to` or matching it via `replicate-to-matching` can include it.
@@ -119,7 +119,8 @@ spec:
 ```
 
 The profile reconciler:
-- Creates/updates replicas in all matching namespaces as data changes.
+- Watches each referenced Secret and ConfigMap for creation, changes, and deletion, even with `--self-heal-interval=0`.
+- Skips managed replicas as sources. A missing source triggers cleanup of its replicas. A temporary read or write failure preserves replicas still in scope and schedules a retry.
 - Removes replicas from namespaces that no longer match (or when the profile is deleted).
 - Enforces namespace `accept-from` consent annotations per source object.
 - Refuses to overwrite pre-existing unmanaged objects or annotation-managed replicas.
@@ -134,16 +135,14 @@ Profile replicas carry `spillway.kroy.io/profile-ref` and are independent of ann
 - Kubernetes 1.35 through 1.37 (see below)
 - Helm 3.10+
 
-**Supported Kubernetes versions.** spillway is tested against the last three
-Kubernetes minor releases, currently 1.35 through 1.37 (it is built on
-`k8s.io/client-go` v0.37). Older versions may work but are unsupported.
+**Supported Kubernetes versions.** Spillway supports Kubernetes 1.35 through 1.37 and uses `k8s.io/client-go` v0.37.
 
 ### Install from GHCR OCI chart
 
 ```bash
 # Pick a released chart version from:
 # https://github.com/kroy-the-rabbit/spillway/releases
-VERSION=1.0.0-rc.1
+VERSION=1.0.0-rc.2
 
 helm registry login ghcr.io
 helm install spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
@@ -166,7 +165,7 @@ helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
 ### Install from local chart path
 
 ```bash
-VERSION=1.0.0-rc.1
+VERSION=1.0.0-rc.2
 
 helm install spillway ./charts/spillway \
   --namespace spillway-system \
@@ -205,7 +204,7 @@ topologySpreadConstraints:
 
 ```bash
 helm upgrade --install spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
-  --version 1.0.0-rc.1 \
+  --version 1.0.0-rc.2 \
   --namespace spillway-system \
   --create-namespace \
   -f values-prod.yaml
@@ -217,7 +216,7 @@ Enable `ServiceMonitor` (Prometheus Operator required):
 
 ```bash
 helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
-  --version 1.0.0-rc.1 \
+  --version 1.0.0-rc.2 \
   --namespace spillway-system \
   --set metrics.serviceMonitor.enabled=true \
   --set metrics.serviceMonitor.labels.release=prometheus
@@ -227,7 +226,7 @@ helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
 
 ```bash
 helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
-  --version 1.0.0-rc.1 \
+  --version 1.0.0-rc.2 \
   --namespace spillway-system \
   --set networkPolicy.enabled=true
 ```
@@ -237,7 +236,7 @@ helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
 | Key | Default | Description |
 |-----|---------|-------------|
 | `image.repository` | `ghcr.io/kroy-the-rabbit/spillway` | Controller image repository |
-| `image.tag` | chart `appVersion` | Image tag (`1.0.0-rc.1` when appVersion is `1.0.0-rc.1`) |
+| `image.tag` | chart `appVersion` | Image tag (`1.0.0-rc.2` when appVersion is `1.0.0-rc.2`) |
 | `replicaCount` | `2` | Number of controller replicas |
 | `installCRDs` | `true` | Install the SpillwayProfile CRD |
 | `controller.leaderElect` | `true` | Enable leader election |
@@ -254,7 +253,7 @@ See `charts/spillway/values.yaml` for full defaults.
 
 ## Deploy (Kustomize, simple/dev)
 
-`config/default` uses image tag `1.0.0-rc.1` by default. Apply with:
+`config/default` uses image tag `1.0.0-rc.2` by default. Apply with:
 
 ```bash
 kubectl apply -k config/default
@@ -264,7 +263,7 @@ kubectl apply -k config/default
 
 ```bash
 # Single-arch
-VERSION=1.0.0-rc.1
+VERSION=1.0.0-rc.2
 docker build --build-arg VERSION="${VERSION}" -t "ghcr.io/kroy-the-rabbit/spillway:${VERSION}" .
 
 # Multi-arch (requires docker buildx)
@@ -333,7 +332,7 @@ Not covered by the promise:
 
 ## Upgrading to 1.0
 
-1.0 changes nothing about how replication works. The upgrade is the CRD version:
+Version 1.0 stores profiles at `spillway.kroy.io/v1`. Existing profiles can be migrated in place.
 
 1. Upgrade the chart as usual (`helm upgrade ... --version <release>`) to any 1.x release. The chart installs the CRD with both `v1` (storage) and `v1alpha1` (served, deprecated). Existing `SpillwayProfile` objects keep working; the API server converts between the two versions without a webhook because the schemas are identical.
 2. Update your manifests and GitOps sources from `apiVersion: spillway.kroy.io/v1alpha1` to `spillway.kroy.io/v1`. Until you do, `kubectl` prints a deprecation warning on every apply.
@@ -341,7 +340,7 @@ Not covered by the promise:
    ```bash
    hack/migrate-storage-version.sh
    ```
-   It rewrites every profile at the `v1` storage version and sets the CRD's `status.storedVersions` to `["v1"]`. It is idempotent.
+   It rewrites every profile at the `v1` storage version and sets the CRD's `status.storedVersions` to `["v1"]`. The script stops on read errors, write failures, or concurrent changes to the CRD. Resolve the error and rerun it safely.
 
 Rolling back to 0.6.x after step 3 requires re-adding `v1alpha1` to the CRD, so run step 3 once you are satisfied with 1.0.
 

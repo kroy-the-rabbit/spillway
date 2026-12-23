@@ -72,3 +72,13 @@ The release pipeline publishes an image tag matching Chart.yaml appVersion
 {{- $tag := .Values.image.tag | default .Chart.AppVersion }}
 {{- printf "%s:%s" .Values.image.repository $tag }}
 {{- end }}
+
+{{/* Extract the numeric port from :port, host:port, or [IPv6]:port. */}}
+{{- define "spillway.bindPort" -}}
+{{- $address := toString . -}}
+{{- $port := last (splitList ":" $address) -}}
+{{- if or (not (regexMatch ":[0-9]+$" $address)) (lt (atoi $port) 1) (gt (atoi $port) 65535) -}}
+{{- fail (printf "expected a bind address ending in :port (1-65535), got %q" $address) -}}
+{{- end -}}
+{{- atoi $port -}}
+{{- end -}}

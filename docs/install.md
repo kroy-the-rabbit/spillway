@@ -7,16 +7,16 @@ This page shows how to install, upgrade, and remove Spillway with Helm, how to d
 - Kubernetes 1.35 through 1.37
 - Helm 3.10+
 
-Spillway is tested against the last three Kubernetes minor releases, currently 1.35 through 1.37 (it is built on `k8s.io/client-go` v0.37). Older versions may work but are unsupported.
+Spillway uses `k8s.io/client-go` v0.37. The supported Kubernetes versions are 1.35 through 1.37.
 
 ## Helm
 
-Pick a released chart version from <https://github.com/kroy-the-rabbit/spillway/releases>. The current release is `1.0.0-rc.1`.
+Pick a released chart version from <https://github.com/kroy-the-rabbit/spillway/releases>. The current release is `1.0.0-rc.2`.
 
 === "GHCR OCI chart"
 
     ```bash
-    VERSION=1.0.0-rc.1
+    VERSION=1.0.0-rc.2
 
     helm registry login ghcr.io
     helm install spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
@@ -28,7 +28,7 @@ Pick a released chart version from <https://github.com/kroy-the-rabbit/spillway/
 === "Local chart path"
 
     ```bash
-    VERSION=1.0.0-rc.1
+    VERSION=1.0.0-rc.2
 
     helm install spillway ./charts/spillway \
       --namespace spillway-system \
@@ -80,7 +80,7 @@ topologySpreadConstraints:
 
 ```bash
 helm upgrade --install spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
-  --version 1.0.0-rc.1 \
+  --version 1.0.0-rc.2 \
   --namespace spillway-system \
   --create-namespace \
   -f values-prod.yaml
@@ -92,7 +92,7 @@ Enable `ServiceMonitor` (Prometheus Operator required):
 
 ```bash
 helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
-  --version 1.0.0-rc.1 \
+  --version 1.0.0-rc.2 \
   --namespace spillway-system \
   --set metrics.serviceMonitor.enabled=true \
   --set metrics.serviceMonitor.labels.release=prometheus
@@ -104,7 +104,7 @@ The chart creates a NetworkPolicy by default. It leaves probes reachable and lim
 
 ```bash
 helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
-  --version 1.0.0-rc.1 \
+  --version 1.0.0-rc.2 \
   --namespace spillway-system \
   --set networkPolicy.enabled=true
 ```
@@ -127,7 +127,7 @@ controller:
 | Key | Default | Description |
 |-----|---------|-------------|
 | `image.repository` | `ghcr.io/kroy-the-rabbit/spillway` | Controller image repository |
-| `image.tag` | chart `appVersion` | Image tag (`1.0.0-rc.1` when appVersion is `1.0.0-rc.1`) |
+| `image.tag` | chart `appVersion` | Image tag (`1.0.0-rc.2` when appVersion is `1.0.0-rc.2`) |
 | `replicaCount` | `2` | Number of controller replicas |
 | `installCRDs` | `true` | Install the SpillwayProfile CRD |
 | `controller.leaderElect` | `true` | Enable leader election |
@@ -153,7 +153,7 @@ See [`charts/spillway/values.yaml`](https://github.com/kroy-the-rabbit/spillway/
 
 ## Kustomize (simple/dev)
 
-`config/default` uses image tag `1.0.0-rc.1` by default. Apply with:
+`config/default` uses image tag `1.0.0-rc.2` by default. Apply with:
 
 ```bash
 kubectl apply -k config/default
@@ -165,7 +165,7 @@ The Kustomize manifests track the chart but are a convenience for development; t
 
 ```bash
 # Single-arch
-VERSION=1.0.0-rc.1
+VERSION=1.0.0-rc.2
 docker build --build-arg VERSION="${VERSION}" -t "ghcr.io/kroy-the-rabbit/spillway:${VERSION}" .
 
 # Multi-arch (requires docker buildx)

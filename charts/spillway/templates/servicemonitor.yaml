@@ -1,4 +1,4 @@
-{{- if and .Values.metrics.serviceMonitor.enabled .Values.metrics.service.enabled }}
+{{- if and .Values.metrics.serviceMonitor.enabled .Values.metrics.service.enabled (ne (toString .Values.controller.metricsBindAddress) "0") }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:

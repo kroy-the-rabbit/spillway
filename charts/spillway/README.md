@@ -13,7 +13,7 @@ spillway is a lightweight Kubernetes controller that watches annotated Secrets a
 - **SpillwayProfile CRD** — declaratively manage which secrets and configmaps are distributed to which namespaces, without touching source objects
 - **Key projection** — copy only specific keys from a source via `spillway.kroy.io/include-keys` / `spillway.kroy.io/exclude-keys`
 - **TTL replicas** — set `spillway.kroy.io/replica-ttl` to automatically expire replicas after a duration
-- **Deny-by-default consent** — namespaces opt in to receive replicas via `spillway.kroy.io/accept-from`
+- **Optional deny-by-default consent** — namespaces opt in to receive replicas via `spillway.kroy.io/accept-from`
 - **Protected namespaces** — `kube-system` (and any configured list) is shielded from wildcard replication
 - **Structured audit log** — every create, update, delete, conflict, and expiry is logged with source/target/action/reason fields
 - **HA-ready** — leader election, PodDisruptionBudget, and soft pod anti-affinity by default
@@ -132,6 +132,8 @@ controller:
 | `image.repository` | `ghcr.io/kroy-the-rabbit/spillway` | Image repository |
 | `image.tag` | `""` | Image tag (defaults to chart appVersion) |
 | `controller.leaderElect` | `true` | Enable leader election |
+| `controller.metricsBindAddress` | `:8080` | Metrics listener. Set to `0` to disable it and the associated Service and ServiceMonitor. |
+| `controller.healthProbeBindAddress` | `:8081` | Probe listener. Set to `0` to disable the listener and pod probes. |
 | `controller.syncPeriod` | `5m` | Full resync interval |
 | `controller.selfHealInterval` | `45s` | Per-object self-heal requeue interval |
 | `controller.orphanAuditInterval` | `0s` | Orphan audit interval (0 = disabled) |

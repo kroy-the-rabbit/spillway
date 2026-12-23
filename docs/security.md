@@ -8,7 +8,7 @@ To report a vulnerability, use GitHub [Security Advisories](https://github.com/k
 
 Spillway requires a `ClusterRole` with cluster-wide read access to `Secrets`, `ConfigMaps`, `Namespaces`, and `SpillwayProfiles`, plus cluster-wide write access to replicated `Secrets` and `ConfigMaps`, `spillwayprofiles/status`, `spillwayprofiles/finalizers`, and `Leases` for leader election. This is by design: the controller must be able to read source objects and write replicas in any namespace.
 
-The controller reads the full contents of annotated `Secret` objects in order to replicate them. Any process or service account that can impersonate the Spillway controller service account, or can read its leader-election lease, gains indirect access to those secrets.
+The controller watches Secrets across the cluster, including objects without replication annotations. Principals that can act as its service account have the same access. Restrict who can impersonate the account or run workloads under it.
 
 Recommendations:
 
@@ -44,7 +44,7 @@ The value syntax is documented under [Namespace consent](annotations.md#namespac
 
 ### Protected namespaces
 
-Protected namespaces (default: `kube-system`) cannot be targeted by wildcard or label-selector replication unless named explicitly. Use `--protected-namespaces` to extend this list:
+Protected namespaces (default `kube-system`) are excluded from wildcard and glob matches. Explicit names and matching label selectors can still target them. Set `--protected-namespaces` to the full comma-separated list, including `kube-system` to retain the default. For example, the following Helm values protect three namespaces.
 
 ```yaml
 controller:

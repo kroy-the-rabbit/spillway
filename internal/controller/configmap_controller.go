@@ -112,8 +112,8 @@ func (r *ConfigMapReconciler) auditOrphanedConfigMapReplicas(ctx context.Context
 	}
 	for i := range all.Items {
 		replica := &all.Items[i]
-		// Skip profile-managed replicas.
-		if isProfileReplica(replica) {
+		// A label alone is insufficient evidence of ownership.
+		if !isManagedReplica(replica) || isProfileReplica(replica) {
 			continue
 		}
 		sourceFrom := replica.Annotations[AnnotationSourceFrom]

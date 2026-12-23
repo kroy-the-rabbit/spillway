@@ -411,3 +411,45 @@ func objectMeta(name string) metav1.ObjectMeta {
 func objectMetaLabels(name string, lbls map[string]string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Labels: lbls}
 }
+
+func TestEmptyIncludeFilterCopiesNothing(t *testing.T) {
+	for _, filter := range []keyFilter{
+		parseKeyFilter(&metav1.ObjectMeta{Annotations: map[string]string{AnnotationIncludeKeys: " , "}}),
+		parseKeyFilter(&metav1.ObjectMeta{Annotations: map[string]string{AnnotationIncludeKeys: ""}}),
+		keyFilterFromLists([]string{" "}, nil),
+	} {
+		if len(filter.applyBytes(map[string][]byte{"private": []byte("value")})) != 0 ||
+			len(filter.applyString(map[string]string{"private": "value"})) != 0 {
+			t.Error("blank allowlist copied data")
+		}
+	}
+}
+
+func TestProjectTypedSecretData(t *testing.T) {
+	for _, tc := range []struct {
+		kind corev1.SecretType
+		key  string
+	}{
+		{corev1.SecretTypeSSHAuth, corev1.SSHAuthPrivateKey},
+		{corev1.SecretTypeBasicAuth, corev1.BasicAuthUsernameKey},
+		{corev1.SecretTypeBasicAuth, corev1.BasicAuthPasswordKey},
+		{corev1.SecretTypeDockercfg, corev1.DockerConfigKey},
+		{corev1.SecretTypeDockerConfigJson, corev1.DockerConfigJsonKey},
+	} {
+		data := map[string][]byte{tc.key: []byte("{}"), "extra": []byte("other")}
+		if got, _ := projectSecretData(tc.kind, data, keyFilterFromLists([]string{tc.key}, nil)); got != tc.kind {
+			t.Errorf("%s projected with %s: got %s", tc.kind, tc.key, got)
+		}
+		if got, _ := projectSecretData(tc.kind, data, keyFilterFromLists(nil, []string{tc.key})); got != corev1.SecretTypeOpaque {
+			t.Errorf("%s projected without %s: got %s", tc.kind, tc.key, got)
+		}
+	}
+}
+
+func TestNamespacePredicateEmptyLabelRename(t *testing.T) {
+	oldNS := &corev1.Namespace{ObjectMeta: objectMetaLabels("team", map[string]string{"old": ""})}
+	newNS := &corev1.Namespace{ObjectMeta: objectMetaLabels("team", map[string]string{"new": ""})}
+	if !namespaceEventPredicate().Update(event.UpdateEvent{ObjectOld: oldNS, ObjectNew: newNS}) {
+		t.Fatal("missed namespace label change")
+	}
+}

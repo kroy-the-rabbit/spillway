@@ -91,10 +91,11 @@ func TestSecretEnvtest_ReplicaDeleteRecreatesViaWatchPipeline(t *testing.T) {
 			Namespace: "platform",
 			Annotations: map[string]string{
 				AnnotationReplicateTo: "team-a",
+				AnnotationReplicaTTL:  "1h",
 			},
 		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{"token": []byte("abc")},
+		Type: corev1.SecretTypeBasicAuth,
+		Data: map[string][]byte{"token": []byte("abc"), "username": []byte("fixture")},
 	}
 	if err := k8sClient.Create(ctx, src); err != nil {
 		t.Fatalf("create source secret: %v", err)
@@ -124,13 +125,13 @@ func TestSecretEnvtest_ReplicaDeleteRecreatesViaWatchPipeline(t *testing.T) {
 		t.Fatalf("delete replica: %v", err)
 	}
 
+	var recreated corev1.Secret
 	waitFor(t, 10*time.Second, 100*time.Millisecond, func() (bool, error) {
 		select {
 		case runErr := <-mgrErrCh:
 			return false, fmt.Errorf("manager exited: %w", runErr)
 		default:
 		}
-		var recreated corev1.Secret
 		if err := k8sClient.Get(ctx, replicaKey, &recreated); err != nil {
 			if apierrors.IsNotFound(err) {
 				return false, nil
@@ -145,6 +146,21 @@ func TestSecretEnvtest_ReplicaDeleteRecreatesViaWatchPipeline(t *testing.T) {
 		}
 		return true, nil
 	}, "replica recreation after delete")
+
+	expiry := recreated.Annotations[AnnotationExpiresAt]
+	if expiry == "" || recreated.Type != corev1.SecretTypeBasicAuth {
+		t.Fatal("expected a typed replica with an expiry")
+	}
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"spillway.kroy.io/include-keys":"token"}}}`))
+	if err := k8sClient.Patch(ctx, src, patch); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 10*time.Second, 100*time.Millisecond, func() (bool, error) {
+		var replica corev1.Secret
+		err := k8sClient.Get(ctx, replicaKey, &replica)
+		return replica.UID != recreated.UID && replica.Type == corev1.SecretTypeOpaque && len(replica.Data) == 1 &&
+			string(replica.Data["token"]) == "abc" && replica.Annotations[AnnotationExpiresAt] == expiry, client.IgnoreNotFound(err)
+	}, "typed replica replaced without renewing TTL")
 }
 
 func mustCreateNamespace(t *testing.T, ctx context.Context, c client.Client, name string) {

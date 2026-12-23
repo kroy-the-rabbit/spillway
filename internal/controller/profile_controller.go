@@ -4,12 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
-	"strings"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,10 +24,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	spillwayv1 "spillway/api/v1"
 )
+
+const profileSourceFieldIdx = "spillway.kroy.io/index.profile-source"
 
 // Condition type constants for SpillwayProfile status.
 const (
@@ -70,9 +74,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				return ctrl.Result{}, err
 			}
 			controllerutil.RemoveFinalizer(&profile, FinalizerName)
-			if err := r.Update(ctx, &profile); err != nil {
-				return ctrl.Result{}, err
-			}
+			return ctrl.Result{}, client.IgnoreNotFound(r.Update(ctx, &profile))
 		}
 		return ctrl.Result{}, nil
 	}
@@ -102,50 +104,30 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	// Resolve candidate target namespaces first, then enforce accept-from per source.
-	targets, err := resolveTargetNamespacesWithoutConsent(ctx, r.Client, include, exclude, matchingSel, profile.Namespace, r.Opts)
+	targets, err := resolveNamespaceCandidates(ctx, r.Client, include, exclude, matchingSel, profile.Namespace, r.Opts)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	targetNamespaces, err := r.loadTargetNamespaces(ctx, targets)
-	if err != nil {
-		return ctrl.Result{}, err
+	sync := profileSync{
+		profileRef: profileRef,
+		targets:    targets,
+		desired:    make(map[string]struct{}),
+		replicated: make(map[string]struct{}),
 	}
-
-	// desired tracks (namespace + "/" + kind + "/" + name) of all intended replicas.
-	desired := map[string]struct{}{}
-	changedCount := 0
-	var errs []error
-	missingSources := 0
-
-	for _, srcSpec := range profile.Spec.Sources {
-		kf := keyFilterFromLists(srcSpec.IncludeKeys, srcSpec.ExcludeKeys)
-		switch srcSpec.Kind {
+	for _, spec := range profile.Spec.Sources {
+		switch spec.Kind {
 		case "Secret":
-			n, missing, err := r.syncProfileSecret(ctx, log, &profile, profileRef, srcSpec.Name, kf, targetNamespaces, desired)
-			changedCount += n
-			if missing {
-				missingSources++
-			}
-			if err != nil {
-				errs = append(errs, err)
-			}
+			syncProfileSource(ctx, r, log, &sync, profile.Namespace, spec, secretReconcileConfig())
 		case "ConfigMap":
-			n, missing, err := r.syncProfileConfigMap(ctx, log, &profile, profileRef, srcSpec.Name, kf, targetNamespaces, desired)
-			changedCount += n
-			if missing {
-				missingSources++
-			}
-			if err != nil {
-				errs = append(errs, err)
-			}
+			syncProfileSource(ctx, r, log, &sync, profile.Namespace, spec, configMapReconcileConfig())
 		default:
 			recordReplicationOutcome("Profile", modeProfile, "unknown_kind", 1)
-			log.Info("unknown source kind in profile, skipping", "kind", srcSpec.Kind, "name", srcSpec.Name)
+			log.Info("unknown source kind in profile, skipping", "kind", spec.Kind, "name", spec.Name)
 		}
 	}
 
-	// Remove replicas that are no longer in the desired set.
-	if cleanErr := r.cleanupStaleProfileReplicas(ctx, profileRef, desired); cleanErr != nil {
+	errs := sync.errs
+	if cleanErr := r.cleanupStaleProfileReplicas(ctx, profileRef, sync.desired); cleanErr != nil {
 		errs = append(errs, cleanErr)
 	}
 
@@ -156,14 +138,19 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		ObservedGeneration: profile.Generation,
 		LastTransitionTime: now,
 	}
-	if missingSources == 0 {
+	switch {
+	case sync.sourceReadFailed:
+		sourcesAvailableCond.Status = metav1.ConditionUnknown
+		sourcesAvailableCond.Reason = "SourceReadFailed"
+		sourcesAvailableCond.Message = "Could not verify every source."
+	case sync.missingSources == 0:
 		sourcesAvailableCond.Status = metav1.ConditionTrue
 		sourcesAvailableCond.Reason = "AllSourcesFound"
 		sourcesAvailableCond.Message = "All sources listed in spec were found."
-	} else {
+	default:
 		sourcesAvailableCond.Status = metav1.ConditionFalse
 		sourcesAvailableCond.Reason = "SourceMissing"
-		sourcesAvailableCond.Message = fmt.Sprintf("%d source(s) not found in profile namespace.", missingSources)
+		sourcesAvailableCond.Message = fmt.Sprintf("%d source(s) missing or already managed by Spillway.", sync.missingSources)
 	}
 
 	readyCond := metav1.Condition{
@@ -181,27 +168,23 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		readyCond.Message = fmt.Sprintf("Encountered %d error(s) during replication.", len(errs))
 	}
 
-	// Update status with the set of replicated namespaces and conditions.
-	replicatedSet := map[string]struct{}{}
-	for k := range desired {
-		parts := strings.SplitN(k, "/", 2)
-		replicatedSet[parts[0]] = struct{}{}
-	}
-	replicatedNS := make([]string, 0, len(replicatedSet))
-	for ns := range replicatedSet {
-		replicatedNS = append(replicatedNS, ns)
-	}
-	sort.Strings(replicatedNS)
-	profile.Status.ReplicatedNamespaces = replicatedNS
+	previous := profile.Status.DeepCopy()
+	profile.Status.ReplicatedNamespaces = slices.Sorted(maps.Keys(sync.replicated))
 	apimeta.SetStatusCondition(&profile.Status.Conditions, sourcesAvailableCond)
 	apimeta.SetStatusCondition(&profile.Status.Conditions, readyCond)
-	if sErr := r.Status().Update(ctx, &profile); sErr != nil && !apierrors.IsNotFound(sErr) {
-		log.V(1).Info("failed to update profile status", "error", sErr)
+	if !equality.Semantic.DeepEqual(*previous, profile.Status) {
+		if err := r.Status().Update(ctx, &profile); err != nil && !apierrors.IsNotFound(err) {
+			if apierrors.IsConflict(err) && len(errs) == 0 {
+				// Recompute against the latest spec once the cache catches up.
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			errs = append(errs, fmt.Errorf("update profile status: %w", err))
+		}
 	}
 
-	if len(errs) == 0 && changedCount > 0 {
+	if len(errs) == 0 && sync.changed > 0 {
 		r.Recorder.Eventf(&profile, nil, corev1.EventTypeNormal, "ReplicationSucceeded", "Reconcile",
-			"Applied %d change(s) across %d target namespace(s)", changedCount, len(targets))
+			"Applied %d change(s) across %d target namespace(s)", sync.changed, len(targets))
 	} else if len(errs) > 0 {
 		r.Recorder.Eventf(&profile, nil, corev1.EventTypeWarning, "ReplicationFailed", "Reconcile",
 			"Encountered %d error(s) during replication", len(errs))
@@ -214,212 +197,142 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return result, errors.Join(errs...)
 }
 
-func (r *ProfileReconciler) syncProfileSecret(
-	ctx context.Context,
-	log logr.Logger,
-	profile *spillwayv1.SpillwayProfile,
-	profileRef, srcName string,
-	kf keyFilter,
-	targetNamespaces map[string]corev1.Namespace,
-	desired map[string]struct{},
-) (int, bool, error) {
-	var src corev1.Secret
-	if err := r.Get(ctx, client.ObjectKey{Namespace: profile.Namespace, Name: srcName}, &src); err != nil {
-		if apierrors.IsNotFound(err) {
-			recordReplicationOutcome("Secret", modeProfile, "source_missing", 1)
-			log.Info("source secret not found, skipping", "name", srcName)
-			return 0, true, nil
-		}
-		return 0, false, err
-	}
-
-	changed := 0
-	for ns, nsObj := range targetNamespaces {
-		if !checkNamespaceConsentWithKind(&nsObj, "Secret", profile.Namespace, srcName, r.Opts.RequireNamespaceConsent) {
-			recordReplicationOutcome("Secret", modeProfile, "consent_denied", 1)
-			log.Info("skipping profile secret", "namespace", ns, "name", srcName, "reason", "namespace consent denies source")
-			continue
-		}
-
-		target := &corev1.Secret{}
-		target.Name = srcName
-		target.Namespace = ns
-		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: srcName}, target); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return changed, false, err
-			}
-			target = &corev1.Secret{}
-			target.Name = srcName
-			target.Namespace = ns
-		} else if err := ensureProfileOwnership(target, "Secret", profileRef); err != nil {
-			recordReplicationOutcome("Secret", modeProfile, "conflict", 1)
-			log.Info("skipping profile secret", "namespace", ns, "name", srcName, "reason", err.Error())
-			continue
-		}
-
-		op, syncErr := controllerutil.CreateOrUpdate(ctx, r.Client, target, func() error {
-			if target.Labels == nil {
-				target.Labels = map[string]string{}
-			}
-			target.Labels[LabelManagedBy] = ManagedByValue
-			target.Annotations = map[string]string{
-				AnnotationManagedBy:  ManagedByValue,
-				AnnotationProfileRef: profileRef,
-			}
-			target.Type, target.Data = projectSecretData(src.Type, src.Data, kf)
-			target.Immutable = ptrBool(src.Immutable)
-			return nil
-		})
-		if syncErr != nil {
-			recordReplicationOutcome("Secret", modeProfile, "error", 1)
-			log.Error(syncErr, "failed to sync profile secret", "namespace", ns, "name", srcName)
-			return changed, false, syncErr
-		}
-		key := ns + "/Secret/" + srcName
-		desired[key] = struct{}{}
-		if op != controllerutil.OperationResultNone {
-			changed++
-			if action := reconcileActionFromOperationResult(op); action != "" {
-				recordReplicationOutcome("Secret", modeProfile, "success", 1)
-				ReconcileChangesTotal.WithLabelValues("Secret", action).Inc()
-			}
-		}
-	}
-	return changed, false, nil
+// Keep cleanup intent separate from successful writes. A transient failure
+// must not turn an in-scope replica into a deletion candidate.
+type profileSync struct {
+	profileRef       string
+	targets          []*corev1.Namespace
+	desired          map[string]struct{}
+	replicated       map[string]struct{}
+	changed          int
+	missingSources   int
+	sourceReadFailed bool
+	errs             []error
 }
 
-func (r *ProfileReconciler) syncProfileConfigMap(
-	ctx context.Context,
-	log logr.Logger,
-	profile *spillwayv1.SpillwayProfile,
-	profileRef, srcName string,
-	kf keyFilter,
-	targetNamespaces map[string]corev1.Namespace,
-	desired map[string]struct{},
-) (int, bool, error) {
-	var src corev1.ConfigMap
-	if err := r.Get(ctx, client.ObjectKey{Namespace: profile.Namespace, Name: srcName}, &src); err != nil {
-		if apierrors.IsNotFound(err) {
-			recordReplicationOutcome("ConfigMap", modeProfile, "source_missing", 1)
-			log.Info("source configmap not found, skipping", "name", srcName)
-			return 0, true, nil
-		}
-		return 0, false, err
+func syncProfileSource[T client.Object](
+	ctx context.Context, r *ProfileReconciler, log logr.Logger, sync *profileSync,
+	namespace string, spec spillwayv1.ProfileSource, cfg reconcileConfig[T],
+) {
+	src := cfg.newObject()
+	readErr := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: spec.Name}, src)
+	if apierrors.IsNotFound(readErr) || (readErr == nil && isManagedReplica(src)) {
+		recordReplicationOutcome(spec.Kind, modeProfile, "source_missing", 1)
+		log.Info("source missing or already managed", "kind", spec.Kind, "name", spec.Name)
+		sync.missingSources++
+		return
+	}
+	if readErr != nil {
+		recordReplicationOutcome(spec.Kind, modeProfile, "error", 1)
+		sync.sourceReadFailed = true
+		sync.errs = append(sync.errs, readErr)
 	}
 
-	changed := 0
-	for ns, nsObj := range targetNamespaces {
-		if !checkNamespaceConsentWithKind(&nsObj, "ConfigMap", profile.Namespace, srcName, r.Opts.RequireNamespaceConsent) {
-			recordReplicationOutcome("ConfigMap", modeProfile, "consent_denied", 1)
-			log.Info("skipping profile configmap", "namespace", ns, "name", srcName, "reason", "namespace consent denies source")
+	kf := keyFilterFromLists(spec.IncludeKeys, spec.ExcludeKeys)
+	for _, ns := range sync.targets {
+		if !checkNamespaceConsentWithKind(ns, spec.Kind, namespace, spec.Name, r.Opts.RequireNamespaceConsent) {
+			recordReplicationOutcome(spec.Kind, modeProfile, "consent_denied", 1)
+			auditLog(log, auditConsentDeny, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, "namespace consent denies source")
+			continue
+		}
+		sync.desired[sourceFromValue(spec.Kind, ns.Name, spec.Name)] = struct{}{}
+		if readErr != nil {
 			continue
 		}
 
-		target := &corev1.ConfigMap{}
-		target.Name = srcName
-		target.Namespace = ns
-		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: srcName}, target); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return changed, false, err
+		target := cfg.newObject()
+		target.SetName(spec.Name)
+		target.SetNamespace(ns.Name)
+		op, err := writeReplica(ctx, r.Client, target, func() error {
+			if err := ensureProfileOwnership(target, spec.Kind, sync.profileRef); err != nil {
+				return err
 			}
-			target = &corev1.ConfigMap{}
-			target.Name = srcName
-			target.Namespace = ns
-		} else if err := ensureProfileOwnership(target, "ConfigMap", profileRef); err != nil {
-			recordReplicationOutcome("ConfigMap", modeProfile, "conflict", 1)
-			log.Info("skipping profile configmap", "namespace", ns, "name", srcName, "reason", err.Error())
-			continue
-		}
-
-		op, syncErr := controllerutil.CreateOrUpdate(ctx, r.Client, target, func() error {
-			if target.Labels == nil {
-				target.Labels = map[string]string{}
+			labels := target.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
 			}
-			target.Labels[LabelManagedBy] = ManagedByValue
-			target.Annotations = map[string]string{
+			labels[LabelManagedBy] = ManagedByValue
+			target.SetLabels(labels)
+			target.SetAnnotations(map[string]string{
 				AnnotationManagedBy:  ManagedByValue,
-				AnnotationProfileRef: profileRef,
-			}
-			target.Immutable = ptrBool(src.Immutable)
-			target.Data = kf.applyString(src.Data)
-			target.BinaryData = kf.applyBytes(src.BinaryData)
+				AnnotationProfileRef: sync.profileRef,
+			})
+			cfg.applyData(src, target, kf)
 			return nil
 		})
-		if syncErr != nil {
-			recordReplicationOutcome("ConfigMap", modeProfile, "error", 1)
-			log.Error(syncErr, "failed to sync profile configmap", "namespace", ns, "name", srcName)
-			return changed, false, syncErr
+		if isOwnershipConflict(err) {
+			recordReplicationOutcome(spec.Kind, modeProfile, "conflict", 1)
+			auditLog(log, auditConflict, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, err.Error())
+			continue
 		}
-		key := ns + "/ConfigMap/" + srcName
-		desired[key] = struct{}{}
-		if op != controllerutil.OperationResultNone {
-			changed++
-			if action := reconcileActionFromOperationResult(op); action != "" {
-				recordReplicationOutcome("ConfigMap", modeProfile, "success", 1)
-				ReconcileChangesTotal.WithLabelValues("ConfigMap", action).Inc()
-			}
+		if err != nil {
+			recordReplicationOutcome(spec.Kind, modeProfile, "error", 1)
+			log.Error(err, "failed to sync profile replica", "kind", spec.Kind, "namespace", ns.Name, "name", spec.Name)
+			sync.errs = append(sync.errs, err)
+			continue
+		}
+		sync.replicated[ns.Name] = struct{}{}
+		if action := reconcileActionFromOperationResult(op); action != "" {
+			sync.changed++
+			recordReplicationOutcome(spec.Kind, modeProfile, "success", 1)
+			ReconcileChangesTotal.WithLabelValues(spec.Kind, action).Inc()
+			auditLog(log, action, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, "")
 		}
 	}
-	return changed, false, nil
-}
-
-func (r *ProfileReconciler) loadTargetNamespaces(ctx context.Context, targets []string) (map[string]corev1.Namespace, error) {
-	out := make(map[string]corev1.Namespace, len(targets))
-	for _, nsName := range targets {
-		var ns corev1.Namespace
-		if err := r.Get(ctx, client.ObjectKey{Name: nsName}, &ns); err != nil {
-			return nil, err
-		}
-		out[nsName] = ns
-	}
-	return out, nil
 }
 
 // cleanupStaleProfileReplicas deletes profile-owned replicas not present in desired.
 // Pass nil desired to delete all replicas (used during profile deletion).
 func (r *ProfileReconciler) cleanupStaleProfileReplicas(ctx context.Context, profileRef string, desired map[string]struct{}) error {
-	var secretList corev1.SecretList
-	if err := r.List(ctx, &secretList, client.MatchingFields{secretProfileRefFieldIdx: profileRef}); err != nil {
-		return err
-	}
-	for i := range secretList.Items {
-		s := &secretList.Items[i]
-		if s.Annotations[AnnotationProfileRef] != profileRef {
-			continue
-		}
-		if desired != nil {
-			if _, ok := desired[s.Namespace+"/Secret/"+s.Name]; ok {
-				continue
-			}
-		}
-		if err := safeDelete(ctx, r.Client, s); err != nil {
-			return err
-		}
-		CleanupDeletesTotal.WithLabelValues("Secret").Inc()
-		ReconcileChangesTotal.WithLabelValues("Secret", "delete").Inc()
-	}
+	return errors.Join(
+		cleanupProfileKind(ctx, r, profileRef, desired, secretReconcileConfig(), secretProfileRefFieldIdx),
+		cleanupProfileKind(ctx, r, profileRef, desired, configMapReconcileConfig(), configMapProfileRefFieldIdx),
+	)
+}
 
-	var cmList corev1.ConfigMapList
-	if err := r.List(ctx, &cmList, client.MatchingFields{configMapProfileRefFieldIdx: profileRef}); err != nil {
+func cleanupProfileKind[T client.Object](ctx context.Context, r *ProfileReconciler, profileRef string, desired map[string]struct{}, cfg reconcileConfig[T], index string) error {
+	items, err := cfg.listReplicas(ctx, r.Client, index, profileRef)
+	if err != nil {
 		return err
 	}
-	for i := range cmList.Items {
-		cm := &cmList.Items[i]
-		if cm.Annotations[AnnotationProfileRef] != profileRef {
+	var errs []error
+	for _, obj := range items {
+		if !matchesProfile(obj, profileRef) {
 			continue
 		}
-		if desired != nil {
-			if _, ok := desired[cm.Namespace+"/ConfigMap/"+cm.Name]; ok {
-				continue
-			}
+		if _, keep := desired[sourceFromValue(cfg.kind, obj.GetNamespace(), obj.GetName())]; keep {
+			continue
 		}
-		if err := safeDelete(ctx, r.Client, cm); err != nil {
-			return err
+		if err := safeDelete(ctx, r.Client, obj); err != nil {
+			errs = append(errs, err)
+			continue
 		}
-		CleanupDeletesTotal.WithLabelValues("ConfigMap").Inc()
-		ReconcileChangesTotal.WithLabelValues("ConfigMap", "delete").Inc()
+		CleanupDeletesTotal.WithLabelValues(cfg.kind).Inc()
+		ReconcileChangesTotal.WithLabelValues(cfg.kind, "delete").Inc()
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+func profileSourceIndexValues(obj client.Object) []string {
+	profile := obj.(*spillwayv1.SpillwayProfile)
+	keys := make([]string, 0, len(profile.Spec.Sources))
+	for _, spec := range profile.Spec.Sources {
+		keys = append(keys, spec.Kind+"/"+spec.Name)
+	}
+	return keys
+}
+
+// Only enqueue profiles that reference this kind and name in their own namespace.
+func (r *ProfileReconciler) profilesForSource(kind string) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []ctrl.Request {
+		var profiles spillwayv1.SpillwayProfileList
+		if err := r.List(ctx, &profiles, client.InNamespace(obj.GetNamespace()),
+			client.MatchingFields{profileSourceFieldIdx: kind + "/" + obj.GetName()}); err != nil {
+			r.Log.Error(err, "failed to list profiles for source", "kind", kind, "source", client.ObjectKeyFromObject(obj))
+			return nil
+		}
+		return profileRequests(profiles.Items)
+	}
 }
 
 // sourceRequestsForNamespace fans out namespace create/update events to all profiles.
@@ -432,14 +345,35 @@ func (r *ProfileReconciler) sourceRequestsForNamespace(ctx context.Context, obj 
 		r.Log.Error(err, "failed to list profiles for namespace event")
 		return nil
 	}
-	reqs := make([]ctrl.Request, 0, len(profiles.Items))
-	for i := range profiles.Items {
-		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&profiles.Items[i])})
+	return profileRequests(profiles.Items)
+}
+
+func profileRequests(profiles []spillwayv1.SpillwayProfile) []ctrl.Request {
+	reqs := make([]ctrl.Request, 0, len(profiles))
+	for i := range profiles {
+		reqs = append(reqs, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&profiles[i])})
 	}
 	return reqs
 }
 
+// A status write or adding our own finalizer does not change replication
+// intent. Keep informer resyncs, spec changes, deletion and finalizer removal.
+func profilePredicate() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			old, current := e.ObjectOld, e.ObjectNew
+			return old.GetResourceVersion() == current.GetResourceVersion() ||
+				old.GetGeneration() != current.GetGeneration() ||
+				!current.GetDeletionTimestamp().IsZero() ||
+				!controllerutil.ContainsFinalizer(current, FinalizerName)
+		},
+	}
+}
+
 func (r *ProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &spillwayv1.SpillwayProfile{}, profileSourceFieldIdx, profileSourceIndexValues); err != nil {
+		return err
+	}
 	if err := registerSecretProfileRefIndex(context.Background(), mgr); err != nil {
 		return err
 	}
@@ -448,7 +382,9 @@ func (r *ProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&spillwayv1.SpillwayProfile{}).
+		For(&spillwayv1.SpillwayProfile{}, builder.WithPredicates(profilePredicate())).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.profilesForSource("Secret")), builder.WithPredicates(sourceObjectPredicate())).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.profilesForSource("ConfigMap")), builder.WithPredicates(sourceObjectPredicate())).
 		Watches(
 			&corev1.Secret{},
 			handler.Funcs{
@@ -473,25 +409,4 @@ func (r *ProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(namespaceEventPredicate()),
 		).
 		Complete(r)
-}
-
-// buildTargetSelector converts a slice of namespace names/globs into a targetSelector.
-func buildTargetSelector(names []string) targetSelector {
-	sel := targetSelector{exact: map[string]struct{}{}}
-	for _, ns := range names {
-		ns = strings.TrimSpace(ns)
-		if ns == "" {
-			continue
-		}
-		switch {
-		case ns == "all" || ns == "*":
-			sel.all = true
-		case strings.Contains(ns, "*"):
-			sel.globs = append(sel.globs, ns)
-		default:
-			sel.exact[ns] = struct{}{}
-		}
-	}
-	sort.Strings(sel.globs)
-	return sel
 }

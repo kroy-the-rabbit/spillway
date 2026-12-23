@@ -4,8 +4,8 @@ description: >
   Replicates Kubernetes Secrets and ConfigMaps across namespaces in near real
   time using source annotations or SpillwayProfile resources.
 type: application
-version: 1.0.0-rc.1
-appVersion: "1.0.0-rc.1"
+version: 1.0.0-rc.2
+appVersion: "1.0.0-rc.2"
 keywords:
   - kubernetes
   - secrets
@@ -29,14 +29,14 @@ annotations:
     - name: Source
       url: https://github.com/kroy-the-rabbit/spillway
   artifacthub.io/changes: |
-    - kind: added
-      description: "SpillwayProfile served at spillway.kroy.io/v1 (storage); v1alpha1 stays served with a deprecation warning"
-    - kind: added
-      description: "hack/migrate-storage-version.sh rewrites stored profiles at v1 and trims CRD storedVersions"
-    - kind: added
-      description: "1.x compatibility promise for annotations, CRD v1, flags, Helm values, replica markers and metrics"
-    - kind: changed
-      description: "Documentation site rebuilt with Material for MkDocs"
+    - kind: fixed
+      description: "Watch profile sources directly and preserve in-scope replicas during transient failures"
+    - kind: fixed
+      description: "Enforce replica expiry even when periodic self-healing is disabled"
+    - kind: fixed
+      description: "Honor zero values for self-healing and disruption budgets and apply custom listener ports"
+    - kind: security
+      description: "Tighten replica ownership and key projection and refresh Go and Kubernetes dependencies"
   artifacthub.io/maintainers: |
     - name: kroy
       email: kroy@kroy.io

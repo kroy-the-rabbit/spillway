@@ -49,21 +49,24 @@ esac
 
 log() { echo "migrate-storage-version: $*"; }
 
-if ! kubectl get crd "${CRD}" >/dev/null 2>&1; then
+# Read the CRD once. A missing CRD is harmless, but API and permission errors
+# must stop the migration. Guard the final patch with this same resourceVersion.
+crd_state="$(kubectl get crd "${CRD}" --ignore-not-found \
+  -o jsonpath='{.metadata.resourceVersion}{"|"}{.spec.versions[?(@.storage==true)].name}{"|"}{.status.storedVersions}')"
+if [[ -z "${crd_state}" ]]; then
   log "CRD ${CRD} not found; nothing to migrate"
   exit 0
 fi
-
-# Refuse to run against a CRD whose storage version is not the target: the
-# replace below would persist objects at whatever the server's storage
-# version is, and the final status patch would then lie.
-server_storage="$(kubectl get crd "${CRD}" -o jsonpath='{.spec.versions[?(@.storage==true)].name}')"
+IFS='|' read -r crd_version server_storage stored_before <<< "${crd_state}"
+if [[ -z "${crd_version}" || -z "${STORAGE_VERSION}" ]]; then
+  echo "missing CRD resourceVersion or target storage version" >&2
+  exit 1
+fi
 if [[ "${server_storage}" != "${STORAGE_VERSION}" ]]; then
   echo "${CRD}: storage version is ${server_storage:-<none>}, expected ${STORAGE_VERSION}; upgrade the CRD first" >&2
   exit 1
 fi
 
-stored_before="$(kubectl get crd "${CRD}" -o jsonpath='{.status.storedVersions}')"
 log "storedVersions before: ${stored_before}"
 
 # Rewrite every profile at the storage version. Reading and replacing the
@@ -71,8 +74,13 @@ log "storedVersions before: ${stored_before}"
 # ${STORAGE_VERSION}. Requests go through the ${STORAGE_VERSION} endpoint
 # explicitly so the replace never emits the v1alpha1 deprecation warning.
 resource="spillwayprofiles.${STORAGE_VERSION}.spillway.kroy.io"
-mapfile -t profiles < <(kubectl get "${resource}" --all-namespaces \
-  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}')
+# Process substitution would hide kubectl failures behind mapfile's exit code.
+listing="$(kubectl get "${resource}" --all-namespaces \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}')"
+profiles=()
+if [[ -n "${listing}" ]]; then
+  mapfile -t profiles <<< "${listing}"
+fi
 
 rewritten=0
 skipped=0
@@ -84,19 +92,20 @@ for entry in "${profiles[@]}"; do
     log "would rewrite ${ns}/${name}"
     continue
   fi
-  # A conflict means something else updated the object between the get and
-  # the replace; that write itself already persisted it at the storage
-  # version, so the outcome is the same and the object is counted as done.
-  if kubectl get "${resource}" -n "${ns}" "${name}" -o json | kubectl replace -f - >/dev/null 2>&1; then
-    log "rewrote ${ns}/${name}"
-    rewritten=$((rewritten + 1))
-  elif ! kubectl get "${resource}" -n "${ns}" "${name}" >/dev/null 2>&1; then
+  # Only a confirmed deletion is safe to skip. Abort on failed reads, writes
+  # or conflicts so that storedVersions remains accurate until a clean rerun.
+  profile="$(kubectl get "${resource}" -n "${ns}" "${name}" --ignore-not-found -o json)"
+  if [[ -z "${profile}" ]]; then
     log "skipped ${ns}/${name}: deleted during migration"
     skipped=$((skipped + 1))
-  else
-    log "rewrote ${ns}/${name} (concurrent update already persisted it)"
-    rewritten=$((rewritten + 1))
+    continue
   fi
+  if ! kubectl replace -f - <<< "${profile}" >/dev/null; then
+    echo "failed to rewrite ${ns}/${name}; check the error and retry the migration" >&2
+    exit 1
+  fi
+  log "rewrote ${ns}/${name}"
+  rewritten=$((rewritten + 1))
 done
 log "profiles found: ${#profiles[@]}, rewritten: ${rewritten}, skipped: ${skipped}"
 
@@ -109,7 +118,7 @@ if [[ "${stored_before}" == "[\"${STORAGE_VERSION}\"]" ]]; then
   log "storedVersions already [\"${STORAGE_VERSION}\"]; nothing to patch"
 else
   kubectl patch crd "${CRD}" --subresource=status --type=merge \
-    -p "{\"status\":{\"storedVersions\":[\"${STORAGE_VERSION}\"]}}" >/dev/null
+    -p "{\"metadata\":{\"resourceVersion\":\"${crd_version}\"},\"status\":{\"storedVersions\":[\"${STORAGE_VERSION}\"]}}" >/dev/null
   log "patched ${CRD} status.storedVersions to [\"${STORAGE_VERSION}\"]"
 fi
 
