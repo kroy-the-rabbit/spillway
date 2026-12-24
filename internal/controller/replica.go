@@ -14,7 +14,9 @@ import (
 // writeReplica checks ownership and applies the projection to the same version
 // we read. Only a known immutable-field transition can trigger replacement.
 // Ordinary update failures must leave the existing replica intact.
-func writeReplica(ctx context.Context, c client.Client, target client.Object, mutate controllerutil.MutateFn) (controllerutil.OperationResult, error) {
+// beforeReplace, if set, runs before a replica is deleted for replacement.
+// An error from it leaves the replica in place.
+func writeReplica(ctx context.Context, c client.Client, target client.Object, mutate controllerutil.MutateFn, beforeReplace func() error) (controllerutil.OperationResult, error) {
 	var original client.Object
 	err := c.Get(ctx, client.ObjectKeyFromObject(target), target)
 	switch {
@@ -37,6 +39,11 @@ func writeReplica(ctx context.Context, c client.Client, target client.Object, mu
 				return controllerutil.OperationResultNone, err
 			}
 			return controllerutil.OperationResultUpdated, nil
+		}
+		if beforeReplace != nil {
+			if err := beforeReplace(); err != nil {
+				return controllerutil.OperationResultNone, err
+			}
 		}
 		if err := safeDelete(ctx, c, original); err != nil {
 			return controllerutil.OperationResultNone, err

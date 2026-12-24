@@ -107,10 +107,11 @@ func reconcileObject[T client.Object](
 	kf := parseKeyFilter(src)
 	ttl, hasTTL := parseReplicaTTL(src)
 
-	// If TTL was removed, clear any previously recorded expired namespaces.
-	if !hasTTL && src.GetAnnotations()[AnnotationExpiredNamespaces] != "" {
+	// If TTL was removed, clear the expiry state recorded on the source.
+	if !hasTTL && (src.GetAnnotations()[AnnotationExpiredNamespaces] != "" || src.GetAnnotations()[AnnotationReplacementExpiry] != "") {
 		ann := copyStringMap(src.GetAnnotations())
 		delete(ann, AnnotationExpiredNamespaces)
+		delete(ann, AnnotationReplacementExpiry)
 		src.SetAnnotations(ann)
 		if err := c.Update(ctx, src); err != nil {
 			return ctrl.Result{}, err
@@ -123,6 +124,7 @@ func reconcileObject[T client.Object](
 	expiredNS := parseExpiredNamespaces(src)
 	var newlyExpired []string
 	var nextExpiry time.Time
+	failed := map[string]struct{}{}
 
 	desired := map[string]struct{}{}
 	changedCount := 0
@@ -138,15 +140,24 @@ func reconcileObject[T client.Object](
 		target := cfg.newObject()
 		target.SetName(src.GetName())
 		target.SetNamespace(ns)
+		var expiry time.Time
 		op, syncErr := writeReplica(ctx, c, target, func() error {
 			if err := ensureManagedOwnership(target, desc, forceAdopt); err != nil {
 				return err
 			}
 			// Check the very same object that passed the ownership check.
 			// An adopted object starts a fresh TTL, regardless of its annotations.
-			var expiry time.Time
 			if hasTTL {
-				if matchesSource(target, desc.kind, desc.namespace, desc.name) {
+				if target.GetResourceVersion() == "" {
+					// Read the source again. The replica and its source share an
+					// informer, so a cache that shows the deletion also shows the
+					// deadline saved before it.
+					latest := cfg.newObject()
+					if err := c.Get(ctx, client.ObjectKeyFromObject(src), latest); err != nil {
+						return err
+					}
+					expiry = parseReplacementExpiry(latest)[ns]
+				} else if matchesSource(target, desc.kind, desc.namespace, desc.name) {
 					expiry, _ = time.Parse(time.RFC3339, target.GetAnnotations()[AnnotationExpiresAt])
 				}
 				now := time.Now()
@@ -155,9 +166,7 @@ func reconcileObject[T client.Object](
 				}
 				deadline := expiry.Add(replicaTTLGracePeriod)
 				if !deadline.After(now) {
-					newlyExpired = append(newlyExpired, ns)
-					// Leave the target unchanged until the source update succeeds.
-					return nil
+					return errReplicaExpired
 				}
 				if nextExpiry.IsZero() || deadline.Before(nextExpiry) {
 					nextExpiry = deadline
@@ -172,8 +181,25 @@ func reconcileObject[T client.Object](
 				target.GetAnnotations()[AnnotationExpiresAt] = expiry.Format(time.RFC3339Nano)
 			}
 			return nil
+		}, func() error {
+			if !hasTTL {
+				return nil
+			}
+			pending := parseReplacementExpiry(src)
+			if pending[ns].Equal(expiry) {
+				return nil
+			}
+			pending[ns] = expiry
+			setReplacementExpiry(src, pending)
+			return c.Update(ctx, src)
 		})
+		if errors.Is(syncErr, errReplicaExpired) {
+			// Leave the target unchanged until the source update succeeds.
+			newlyExpired = append(newlyExpired, ns)
+			continue
+		}
 		if syncErr != nil {
+			failed[ns] = struct{}{}
 			if isOwnershipConflict(syncErr) {
 				recordReplicationOutcome(cfg.kind, modeAnnotation, "conflict", 1)
 				auditLog(log, auditConflict, modeAnnotation,
@@ -209,9 +235,18 @@ func reconcileObject[T client.Object](
 		}
 	}
 
+	// Keep saved deadlines only for replicas that still have to be recreated.
+	pending := parseReplacementExpiry(src)
+	savedDeadlines := len(pending)
+	for ns := range pending {
+		if _, retry := failed[ns]; !retry {
+			delete(pending, ns)
+		}
+	}
+
 	// Persist newly expired namespaces on the source so they are skipped on
 	// future reconciles and not recreated.
-	if len(newlyExpired) > 0 || prunedExpiredNS {
+	if len(newlyExpired) > 0 || prunedExpiredNS || len(pending) != savedDeadlines {
 		for _, ns := range newlyExpired {
 			expiredNS[ns] = struct{}{}
 		}
@@ -222,6 +257,7 @@ func reconcileObject[T client.Object](
 			ann[AnnotationExpiredNamespaces] = formatNamespaceSet(expiredNS)
 		}
 		src.SetAnnotations(ann)
+		setReplacementExpiry(src, pending)
 		if updateErr := c.Update(ctx, src); updateErr != nil {
 			// Keep the replica as evidence of expiry across conflicts and retries.
 			errs = append(errs, updateErr)

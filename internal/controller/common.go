@@ -57,6 +57,11 @@ const (
 	// from this annotation (or clear it entirely) to re-enable replication there.
 	AnnotationExpiredNamespaces = "spillway.kroy.io/expired-namespaces"
 
+	// AnnotationReplacementExpiry is maintained by the controller on source
+	// objects. It holds "namespace=deadline" pairs while a TTL replica is being
+	// replaced, so a failed create cannot restart the TTL.
+	AnnotationReplacementExpiry = "spillway.kroy.io/replacement-expiry"
+
 	AnnotationManagedBy  = "spillway.kroy.io/managed-by"
 	AnnotationSourceFrom = "spillway.kroy.io/source-from"
 
@@ -323,6 +328,40 @@ func formatNamespaceSet(m map[string]struct{}) string {
 // replicaTTLGracePeriod is added to the expires-at time before comparing with
 // the current clock, providing a buffer for clock skew between nodes.
 const replicaTTLGracePeriod = 5 * time.Second
+
+// errReplicaExpired stops a write whose TTL deadline has already passed.
+var errReplicaExpired = errors.New("replica TTL elapsed")
+
+// parseReplacementExpiry returns the saved deadlines by namespace. Malformed
+// entries are dropped.
+func parseReplacementExpiry(obj metav1.Object) map[string]time.Time {
+	m := map[string]time.Time{}
+	for _, part := range strings.Split(obj.GetAnnotations()[AnnotationReplacementExpiry], ",") {
+		ns, raw, _ := strings.Cut(strings.TrimSpace(part), "=")
+		if t, err := time.Parse(time.RFC3339, raw); err == nil && ns != "" {
+			m[ns] = t
+		}
+	}
+	return m
+}
+
+func setReplacementExpiry(obj metav1.Object, m map[string]time.Time) {
+	ann := copyStringMap(obj.GetAnnotations())
+	if len(m) == 0 {
+		delete(ann, AnnotationReplacementExpiry)
+	} else {
+		if ann == nil {
+			ann = map[string]string{}
+		}
+		parts := make([]string, 0, len(m))
+		for ns, t := range m {
+			parts = append(parts, ns+"="+t.UTC().Format(time.RFC3339Nano))
+		}
+		sort.Strings(parts)
+		ann[AnnotationReplacementExpiry] = strings.Join(parts, ",")
+	}
+	obj.SetAnnotations(ann)
+}
 
 // ---------------------------------------------------------------------------
 // Namespace consent (accept-from)

@@ -43,7 +43,7 @@ func TestImmutableReplicaReplacement(t *testing.T) {
 					delete(target.BinaryData, "private")
 				}
 				return nil
-			})
+			}, nil)
 			if err != nil || op != test.want {
 				t.Fatalf("write returned %s, %v", op, err)
 			}
@@ -79,7 +79,7 @@ func TestReplicaReplacementStopsOnDeleteConflict(t *testing.T) {
 		target.Type = corev1.SecretTypeOpaque
 		target.Data = nil
 		return nil
-	})
+	}, nil)
 	if !errors.Is(err, injected) {
 		t.Fatalf("expected delete conflict, got %v", err)
 	}

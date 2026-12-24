@@ -24,6 +24,7 @@ Spillway writes these markers itself; do not set them by hand:
 | `spillway.kroy.io/profile-ref=namespace/name` | Replica (annotation) | Profile that manages a profile-based replica |
 | `spillway.kroy.io/expires-at` | Replica (annotation) | RFC 3339 expiry time, stamped when `replica-ttl` is set |
 | `spillway.kroy.io/expired-namespaces` | Source (annotation) | Namespaces whose TTL replica has expired and will not be recreated |
+| `spillway.kroy.io/replacement-expiry` | Source (annotation) | Saved TTL deadlines for replicas being replaced. Removed once the replica is recreated |
 
 ## Target selection
 

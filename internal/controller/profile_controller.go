@@ -259,7 +259,7 @@ func syncProfileSource[T client.Object](
 			})
 			cfg.applyData(src, target, kf)
 			return nil
-		})
+		}, nil)
 		if isOwnershipConflict(err) {
 			recordReplicationOutcome(spec.Kind, modeProfile, "conflict", 1)
 			auditLog(log, auditConflict, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, err.Error())
