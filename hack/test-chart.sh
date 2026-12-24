@@ -31,4 +31,9 @@ if render --set controller.healthProbeBindAddress=:99999 >/dev/null 2>&1; then
   echo "Invalid probe port accepted"
   exit 1
 fi
+if render | awk '/^kind: ClusterRole$/{c=1} /^---/{c=0} c' | command grep -q leases; then
+  echo "Lease access must stay in the release namespace"
+  exit 1
+fi
+render | command grep -q '^kind: RoleBinding$' || { echo "Leader election RoleBinding missing"; exit 1; }
 echo "Helm value checks passed"

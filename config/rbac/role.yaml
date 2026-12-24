@@ -1,0 +1,14 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spillway-controller
+  namespace: spillway-system
+rules:
+  # Leader election. Create cannot be limited by resource name.
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    resourceNames: ["spillway.spillway.kroy.io"]
+    verbs: ["get", "update"]

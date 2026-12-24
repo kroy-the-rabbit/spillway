@@ -1,0 +1,13 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spillway-controller
+  namespace: spillway-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spillway-controller
+subjects:
+  - kind: ServiceAccount
+    name: spillway-controller
+    namespace: spillway-system

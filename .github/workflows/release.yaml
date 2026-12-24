@@ -38,6 +38,8 @@ jobs:
         shell: bash
         run: |
           TAG="${GITHUB_REF_NAME}"
+          # Validate before any other step sees the tag.
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           VERSION="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -45,12 +47,11 @@ jobs:
           echo "major_minor=$(echo "$VERSION" | cut -d. -f1,2)" >> "$GITHUB_OUTPUT"
           echo "major=$(echo "$VERSION" | cut -d. -f1)" >> "$GITHUB_OUTPUT"
 
-      - name: Validate semver tag and chart versions
+      - name: Validate chart versions
         shell: bash
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
         run: |
-          TAG="${{ steps.vars.outputs.tag }}"
-          VERSION="${{ steps.vars.outputs.version }}"
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           chart_version="$(awk '/^version:/{print $2}' charts/spillway/Chart.yaml)"
           app_version="$(awk -F'"' '/^appVersion:/{print $2}' charts/spillway/Chart.yaml)"
           test "$chart_version" = "$VERSION"
@@ -73,18 +74,21 @@ jobs:
 
       - name: Build Linux binaries
         shell: bash
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+          VERSION: ${{ steps.vars.outputs.version }}
         run: |
           mkdir -p dist
           for arch in amd64 arm64; do
-            out="spillway_${{ steps.vars.outputs.version }}_linux_${arch}"
+            out="spillway_${VERSION}_linux_${arch}"
             GOOS=linux GOARCH="${arch}" CGO_ENABLED=0 go build \
-              -ldflags="-s -w -X main.version=${{ steps.vars.outputs.tag }}" \
+              -ldflags="-s -w -X main.version=${TAG}" \
               -o "dist/${out}/spillway" ./cmd/spillway
             tar -C "dist/${out}" -czf "dist/${out}.tar.gz" spillway
             rm -rf "dist/${out}"
           done
           (cd dist && sha256sum *.tar.gz > checksums.txt)
-          mv "${RUNNER_TEMP}/spillway_${{ steps.vars.outputs.version }}_source_sbom.spdx.json" dist/
+          mv "${RUNNER_TEMP}/spillway_${VERSION}_source_sbom.spdx.json" dist/
 
       - name: Sign checksums (keyless)
         shell: bash
@@ -181,11 +185,13 @@ jobs:
       - name: Package and push Helm chart (OCI)
         id: chart
         shell: bash
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
         run: |
           mkdir -p dist
           helm lint charts/spillway
           helm package charts/spillway --destination dist
-          helm push "dist/spillway-${{ steps.vars.outputs.version }}.tgz" "${{ env.CHART_OCI_REPO }}" | tee push.log
+          helm push "dist/spillway-${VERSION}.tgz" "${CHART_OCI_REPO}" | tee push.log
           digest="$(awk '/^Digest:/{print $2}' push.log)"
           rm -f push.log
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -206,7 +212,7 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          oras push "${{ env.CHART_PACKAGE_REPO }}:artifacthub.io" \
+          oras push "${CHART_PACKAGE_REPO}:artifacthub.io" \
             --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
             artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml
 

@@ -14,9 +14,9 @@ within 7 days of triage.
 
 | Version | Supported |
 |---------|-----------|
-| 0.5.x   | Yes       |
-| 0.4.x   | Yes       |
-| < 0.4   | No        |
+| Latest 1.0.0 release candidate | Yes |
+| 0.6.x   | Yes       |
+| < 0.6   | No        |
 
 ## Security Considerations
 
@@ -25,9 +25,10 @@ within 7 days of triage.
 spillway requires a `ClusterRole` with cluster-wide read access to
 `Secrets`, `ConfigMaps`, `Namespaces`, and `SpillwayProfiles`, plus
 cluster-wide write access to replicated `Secrets` and `ConfigMaps`,
-`spillwayprofiles/status`, `spillwayprofiles/finalizers`, and `Leases`
-for leader election. This is by design — the controller must be able to
-read source objects and write replicas in any namespace.
+`spillwayprofiles/status`, and `spillwayprofiles/finalizers`. Leader election
+uses a namespaced `Role` limited to its own `Lease`. The cluster-wide access is
+by design: the controller must be able to read source objects and write
+replicas in any namespace.
 
 **Recommendation:** Review the ClusterRole carefully before deploying and
 restrict `spillway.kroy.io/replicate-to` and

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A TTL replica keeps its original deadline when Spillway deletes it for replacement and the create fails. The deadline is saved on the source in `spillway.kroy.io/replacement-expiry` until the replica is recreated.
+
+### Security
+
+- Upgraded Go to 1.26.12, which fixes five standard library vulnerabilities.
+- Lease access moved from the ClusterRole to a Role in the release namespace, limited to the leader election Lease.
+- The release workflow validates the tag before using it and passes it to scripts through environment variables.
+
 ## [1.0.0-rc.2] - 2026-12-22
 
 ### Fixed

@@ -6,7 +6,7 @@ To report a vulnerability, use GitHub [Security Advisories](https://github.com/k
 
 ## Cluster-wide RBAC scope
 
-Spillway requires a `ClusterRole` with cluster-wide read access to `Secrets`, `ConfigMaps`, `Namespaces`, and `SpillwayProfiles`, plus cluster-wide write access to replicated `Secrets` and `ConfigMaps`, `spillwayprofiles/status`, `spillwayprofiles/finalizers`, and `Leases` for leader election. This is by design: the controller must be able to read source objects and write replicas in any namespace.
+Spillway requires a `ClusterRole` with cluster-wide read access to `Secrets`, `ConfigMaps`, `Namespaces`, and `SpillwayProfiles`, plus cluster-wide write access to replicated `Secrets` and `ConfigMaps`, `spillwayprofiles/status`, and `spillwayprofiles/finalizers`. Leader election uses a namespaced `Role` limited to its own `Lease`. The cluster-wide access is by design: the controller must be able to read source objects and write replicas in any namespace.
 
 The controller watches Secrets across the cluster, including objects without replication annotations. Principals that can act as its service account have the same access. Restrict who can impersonate the account or run workloads under it.
 
