@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-23
+
 ### Fixed
 
 - A TTL replica keeps its original deadline when Spillway deletes it for replacement and the create fails. The deadline is saved on the source in `spillway.kroy.io/replacement-expiry` until the replica is recreated.
@@ -193,7 +195,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reconcile cleanup now uses an indexed, bounded List instead of scanning all objects cluster-wide, improving scalability on clusters with many replicas.
 - RBAC updated for the `spillwayprofiles` resource in both the Kustomize manifests and the Helm chart; the release pipeline and Helm chart defaults now use `appVersion`-derived image tags.
 
-[Unreleased]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.2...HEAD
+[Unreleased]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.3...HEAD
+[1.0.0-rc.3]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/kroy-the-rabbit/spillway/compare/v0.6.0...v1.0.0-rc.1
 [0.6.0]: https://github.com/kroy-the-rabbit/spillway/compare/v0.5.1...v0.6.0

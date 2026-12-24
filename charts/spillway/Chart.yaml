@@ -4,8 +4,8 @@ description: >
   Replicates Kubernetes Secrets and ConfigMaps across namespaces in near real
   time using source annotations or SpillwayProfile resources.
 type: application
-version: 1.0.0-rc.2
-appVersion: "1.0.0-rc.2"
+version: 1.0.0-rc.3
+appVersion: "1.0.0-rc.3"
 keywords:
   - kubernetes
   - secrets
@@ -30,13 +30,11 @@ annotations:
       url: https://github.com/kroy-the-rabbit/spillway
   artifacthub.io/changes: |
     - kind: fixed
-      description: "Watch profile sources directly and preserve in-scope replicas during transient failures"
-    - kind: fixed
-      description: "Enforce replica expiry even when periodic self-healing is disabled"
-    - kind: fixed
-      description: "Honor zero values for self-healing and disruption budgets and apply custom listener ports"
+      description: "Keep the original TTL deadline when a replica replacement fails and is retried"
     - kind: security
-      description: "Tighten replica ownership and key projection and refresh Go and Kubernetes dependencies"
+      description: "Upgrade Go to 1.26.12"
+    - kind: security
+      description: "Limit lease access to a Role in the release namespace"
   artifacthub.io/maintainers: |
     - name: kroy
       email: kroy@kroy.io
