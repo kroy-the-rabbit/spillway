@@ -45,7 +45,7 @@ func main() {
 	flag.DurationVar(&selfHealInterval, "self-heal-interval", 45*time.Second, "Per-object self-heal fallback requeue interval (0 to disable).")
 	flag.DurationVar(&orphanAuditInterval, "orphan-audit-interval", 0, "Periodic audit interval for deleting orphaned annotation-managed replicas (0 to disable).")
 	flag.BoolVar(&printVersion, "version", false, "Print version and exit.")
-	flag.StringVar(&protectedNamespaces, "protected-namespaces", "", "Comma-separated list of namespace names protected from wildcard replication (default: kube-system).")
+	flag.StringVar(&protectedNamespaces, "protected-namespaces", "", "Comma-separated list of namespace names that wildcards never match and that otherwise need a matching accept-from annotation (default: kube-system).")
 	flag.BoolVar(&requireNamespaceConsent, "require-namespace-consent", false, "Deny-by-default: namespaces must opt in via accept-from annotation to receive replicas.")
 	flag.BoolVar(&allowForceAdopt, "allow-force-adopt", false, "Allow sources with force-adopt annotation to overwrite pre-existing unmanaged objects.")
 	flag.StringVar(&annotationDenyPrefixes, "annotation-deny-prefixes", "", "Comma-separated annotation key prefixes never copied to replicas (overrides built-in defaults when set).")

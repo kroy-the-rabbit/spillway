@@ -65,8 +65,8 @@ controller:
   # -- When true, sources may use the force-adopt annotation to overwrite
   # pre-existing unmanaged objects in target namespaces.
   allowForceAdopt: false
-  # -- Comma-separated list of namespace names protected from wildcard replication.
-  # Defaults to kube-system when empty.
+  # -- Comma-separated list of namespace names that wildcards never match and that
+  # otherwise need a matching accept-from annotation. Defaults to kube-system when empty.
   protectedNamespaces: ""
   # -- Comma-separated annotation key prefixes that are never copied to replicas.
   # Overrides the built-in default list when set.

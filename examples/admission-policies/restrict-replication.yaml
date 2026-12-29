@@ -1,0 +1,81 @@
+# Restrict who may set Spillway replication annotations.
+#
+# Uses the ValidatingAdmissionPolicy API built into Kubernetes 1.30 and later.
+# Permissions are RBAC verbs on the virtual resource
+# replications.spillway.kroy.io, checked in the namespace of the source:
+#
+#   create     set replicate-to with explicit namespace names
+#   broadcast  use "all", globs or replicate-to-matching
+#   adopt      set force-adopt
+#
+# Cluster admins hold every verb already. The controller must be exempt because
+# it updates sources: adjust its ServiceAccount name if you changed the release
+# name or namespace.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: spillway-replication
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets", "configmaps"]
+  matchConditions:
+    - name: has-replication-annotation
+      expression: >-
+        has(object.metadata.annotations) &&
+        object.metadata.annotations.exists(k, k in [
+        'spillway.kroy.io/replicate-to',
+        'spillway.kroy.io/replicate-to-matching',
+        'spillway.kroy.io/force-adopt'])
+    - name: not-spillway-controller
+      expression: request.userInfo.username != 'system:serviceaccount:spillway-system:spillway'
+  variables:
+    - name: annotations
+      expression: object.metadata.annotations
+    - name: replications
+      expression: authorizer.group('spillway.kroy.io').resource('replications').namespace(request.namespace)
+    - name: broadcast
+      expression: >-
+        'spillway.kroy.io/replicate-to-matching' in variables.annotations ||
+        ('spillway.kroy.io/replicate-to' in variables.annotations &&
+        variables.annotations['spillway.kroy.io/replicate-to'].split(',').exists(t,
+        t.trim() == 'all' || t.contains('*')))
+  validations:
+    - expression: variables.replications.check('create').allowed()
+      message: replication annotations need the "create" verb on replications.spillway.kroy.io
+    - expression: "!variables.broadcast || variables.replications.check('broadcast').allowed()"
+      message: wildcard and label targets need the "broadcast" verb on replications.spillway.kroy.io
+    - expression: "!('spillway.kroy.io/force-adopt' in variables.annotations) || variables.replications.check('adopt').allowed()"
+      message: force-adopt needs the "adopt" verb on replications.spillway.kroy.io
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: spillway-replication
+spec:
+  policyName: spillway-replication
+  validationActions: ["Deny"]
+---
+# Bind in a source namespace to allow replication to named namespaces.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spillway-source
+rules:
+  - apiGroups: ["spillway.kroy.io"]
+    resources: ["replications"]
+    verbs: ["create"]
+---
+# Bind to allow wildcards, label selectors and force-adopt as well.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: spillway-source-admin
+rules:
+  - apiGroups: ["spillway.kroy.io"]
+    resources: ["replications"]
+    verbs: ["create", "broadcast", "adopt"]

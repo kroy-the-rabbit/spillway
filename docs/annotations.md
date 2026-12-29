@@ -37,6 +37,7 @@ Spillway writes these markers itself; do not set them by hand:
 - `spillway.kroy.io/exclude-namespaces`
     - Optional comma-separated exclusions, same syntax as `replicate-to`
     - Always takes precedence over include targeting
+    - `*` is the only wildcard. Any other pattern character is rejected and pauses replication
 
 Spillway watches namespace create events and label changes, so a new namespace that matches a glob or selector receives replicas promptly, and a namespace that stops matching has its replica removed.
 
@@ -119,7 +120,7 @@ stringData:
 !!! warning "Expiry is permanent"
     An expired replica is deleted and not recreated, even if the source changes. Edit or remove `spillway.kroy.io/expired-namespaces` on the source to replicate to that namespace again.
 
-Go durations have no day unit; write `168h` for a week.
+Go durations have no day unit; write `168h` for a week. An invalid or non-positive value pauses replication and records an `InvalidTTL` event.
 
 ```yaml
 apiVersion: v1
@@ -138,7 +139,8 @@ stringData:
 ## Namespace consent
 
 - `spillway.kroy.io/accept-from` on the **target Namespace** (not the source object)
-    - Absent: accept from all sources (backward-compatible default)
+    - Absent: accept from all sources (backward-compatible default), except in [protected namespaces](security.md#protected-namespaces)
+    - Empty: accept nothing
     - `"all"` or `"*"`: accept from all sources
     - `"Secret/platform/*"`: any Secret from the `platform` namespace
     - `"ConfigMap/ops/app-config"`: one specific ConfigMap
@@ -164,8 +166,8 @@ metadata:
 - Source labels are copied to replicas (annotation-based mode).
 - Spillway-specific annotations are not copied to replicas; non-Spillway annotations are copied, except keys with a denied prefix (see [Operations](operations.md#annotation-filtering)).
 - Spillway ignores already managed replicas as reconciliation sources (prevents loops).
-- `kube-system` is protected by default for `all`/glob name targeting.
-- Explicitly naming `kube-system` in `replicate-to` or matching it via `replicate-to-matching` can include it.
+- Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source.
+- An invalid `replica-ttl`, `exclude-namespaces` or `replicate-to-matching` value pauses the source: Spillway records a warning event, writes no replicas, and keeps enforcing recorded TTL deadlines. Replicas are still removed from namespaces that withdraw consent or are no longer targeted. With an invalid `replicate-to-matching`, target changes wait until it is fixed.
 - Removing replication annotations triggers cleanup of now-out-of-scope replicas. Deleting a source object triggers finalizer-based replica cleanup.
 - Deleted replicas are recreated on the next reconcile while the source still targets the namespace.
 

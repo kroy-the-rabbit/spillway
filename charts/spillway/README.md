@@ -14,7 +14,7 @@ spillway is a lightweight Kubernetes controller that watches annotated Secrets a
 - **Key projection** — copy only specific keys from a source via `spillway.kroy.io/include-keys` / `spillway.kroy.io/exclude-keys`
 - **TTL replicas** — set `spillway.kroy.io/replica-ttl` to automatically expire replicas after a duration
 - **Optional deny-by-default consent** — namespaces opt in to receive replicas via `spillway.kroy.io/accept-from`
-- **Protected namespaces** — `kube-system` (and any configured list) is shielded from wildcard replication
+- **Protected namespaces**: `kube-system` (and any configured list) is never matched by wildcards and otherwise needs `accept-from` consent
 - **Structured audit log** — every create, update, delete, conflict, and expiry is logged with source/target/action/reason fields
 - **HA-ready** — leader election, PodDisruptionBudget, and soft pod anti-affinity by default
 
@@ -99,7 +99,7 @@ annotations:
 
 ### Protected namespaces
 
-`kube-system` is protected from wildcard and glob replication by default. Extend the list:
+Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source. Extend the list:
 
 ```yaml
 controller:

@@ -44,7 +44,7 @@ The value syntax is documented under [Namespace consent](annotations.md#namespac
 
 ### Protected namespaces
 
-Protected namespaces (default `kube-system`) are excluded from wildcard and glob matches. Explicit names and matching label selectors can still target them. Set `--protected-namespaces` to the full comma-separated list, including `kube-system` to retain the default. For example, the following Helm values protect three namespaces.
+Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source. Set `--protected-namespaces` to the full comma-separated list, including `kube-system` to retain the default. For example, the following Helm values protect three namespaces.
 
 ```yaml
 controller:
@@ -66,165 +66,30 @@ Spillway never copies `kubectl.kubernetes.io/`, `helm.sh/`, `argocd.argoproj.io/
 
 ## Admission policies
 
-Anyone who can create or update a Secret or ConfigMap can trigger cross-namespace replication unless you restrict the annotations. The repository ships Kyverno `ClusterPolicy` examples under [`examples/admission-policies/kyverno/`](https://github.com/kroy-the-rabbit/spillway/tree/main/examples/admission-policies/kyverno). Adjust the `clusterRoles` names to match your RBAC model.
+Anyone who can create or update a Secret or ConfigMap can trigger cross-namespace replication unless you restrict the annotations. [`restrict-replication.yaml`](https://github.com/kroy-the-rabbit/spillway/blob/main/examples/admission-policies/restrict-replication.yaml) does this with the `ValidatingAdmissionPolicy` API built into Kubernetes 1.30 and later.
 
-=== "Restrict replication annotations"
+1. Set the controller's ServiceAccount in `matchConditions` if your release is not `spillway` in `spillway-system`.
+2. Apply the policy:
+   ```bash
+   kubectl apply -f examples/admission-policies/restrict-replication.yaml
+   ```
+3. Grant access per source namespace:
+   ```bash
+   kubectl create rolebinding spillway-source -n platform \
+     --clusterrole=spillway-source --group=platform-team
+   ```
 
-    Only subjects with the `spillway-source` ClusterRole may set `replicate-to` or `replicate-to-matching`; only `spillway-admin` may set `force-adopt`.
+Permissions are verbs on the virtual resource `replications.spillway.kroy.io`:
 
-    ```yaml
-    apiVersion: kyverno.io/v1
-    kind: ClusterPolicy
-    metadata:
-      name: restrict-spillway-replication-annotations
-    spec:
-      validationFailureAction: Enforce
-      background: false
-      rules:
-        - name: restrict-replicate-to
-          match:
-            any:
-              - resources:
-                  kinds:
-                    - Secret
-                    - ConfigMap
-                  operations:
-                    - CREATE
-                    - UPDATE
-          preconditions:
-            any:
-              - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/replicate-to\" || '' }}"
-                operator: NotEquals
-                value: ""
-              - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/replicate-to-matching\" || '' }}"
-                operator: NotEquals
-                value: ""
-          deny:
-            conditions:
-              all:
-                - key: "spillway-source"
-                  operator: AnyNotIn
-                  value: "{{ request.userInfo.clusterRoles }}"
+| Verb | Allows | `spillway-source` | `spillway-source-admin` |
+|------|--------|-------------------|-------------------------|
+| `create` | `replicate-to` with explicit names | Yes | Yes |
+| `broadcast` | `all`, globs, `replicate-to-matching` | No | Yes |
+| `adopt` | `force-adopt` | No | Yes |
 
-        - name: restrict-force-adopt
-          match:
-            any:
-              - resources:
-                  kinds:
-                    - Secret
-                    - ConfigMap
-                  operations:
-                    - CREATE
-                    - UPDATE
-          preconditions:
-            any:
-              - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/force-adopt\" || '' }}"
-                operator: NotEquals
-                value: ""
-          deny:
-            conditions:
-              all:
-                - key: "spillway-admin"
-                  operator: AnyNotIn
-                  value: "{{ request.userInfo.clusterRoles }}"
-    ```
+The policy applies to every create or update of an annotated object, so users without `create` cannot edit an existing source either. GitOps controllers that manage sources need a binding too.
 
-=== "Restrict SpillwayProfile creation"
-
-    Profiles can replicate to any namespace they select, so treat them as privileged.
-
-    ```yaml
-    apiVersion: kyverno.io/v1
-    kind: ClusterPolicy
-    metadata:
-      name: restrict-spillwayprofile-create
-    spec:
-      validationFailureAction: Enforce
-      background: false
-      rules:
-        - name: require-platform-admin
-          match:
-            any:
-              - resources:
-                  kinds:
-                    - SpillwayProfile
-                  operations:
-                    - CREATE
-                    - UPDATE
-          deny:
-            conditions:
-              all:
-                - key: "platform-admin"
-                  operator: AnyNotIn
-                  value: "{{ request.userInfo.clusterRoles }}"
-    ```
-
-=== "Block wildcard targets"
-
-    Non-admins may name namespaces explicitly but may not use `all` or an empty selector.
-
-    ```yaml
-    apiVersion: kyverno.io/v1
-    kind: ClusterPolicy
-    metadata:
-      name: restrict-spillway-wildcard-targets
-    spec:
-      validationFailureAction: Enforce
-      background: false
-      rules:
-        - name: deny-wildcard-replicate-to
-          match:
-            any:
-              - resources:
-                  kinds:
-                    - Secret
-                    - ConfigMap
-                  operations:
-                    - CREATE
-                    - UPDATE
-          preconditions:
-            any:
-              - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/replicate-to\" || '' }}"
-                operator: NotEquals
-                value: ""
-          deny:
-            conditions:
-              all:
-                - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/replicate-to\" }}"
-                  operator: AnyIn
-                  value:
-                    - "all"
-                    - "All"
-                    - "ALL"
-                - key: "spillway-admin"
-                  operator: AnyNotIn
-                  value: "{{ request.userInfo.clusterRoles }}"
-
-        - name: deny-wildcard-replicate-to-matching
-          match:
-            any:
-              - resources:
-                  kinds:
-                    - Secret
-                    - ConfigMap
-                  operations:
-                    - CREATE
-                    - UPDATE
-          preconditions:
-            any:
-              - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/replicate-to-matching\" || '' }}"
-                operator: NotEquals
-                value: ""
-          deny:
-            conditions:
-              all:
-                - key: "{{ request.object.metadata.annotations.\"spillway.kroy.io/replicate-to-matching\" }}"
-                  operator: Equals
-                  value: ""
-                - key: "spillway-admin"
-                  operator: AnyNotIn
-                  value: "{{ request.userInfo.clusterRoles }}"
-    ```
+Control profiles with ordinary RBAC on `spillwayprofiles.spillway.kroy.io`. A profile can replicate any Secret in its namespace, even one its author cannot read, so grant write access only to users trusted with all of them.
 
 ## Network exposure
 

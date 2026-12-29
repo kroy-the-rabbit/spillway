@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Protected namespaces (`kube-system` by default) receive replicas only with a matching `accept-from` annotation, even when targeted by name or label. Existing replicas there are deleted without it.
+- An empty `accept-from` annotation accepts nothing. It previously accepted every source.
+
+### Fixed
+
+- An invalid `replica-ttl`, such as `7d`, pauses replication and records an `InvalidTTL` event. It previously created replicas that never expired.
+- An invalid `exclude-namespaces` or `excludeNamespaces` entry, such as `team-?`, pauses replication and records an `InvalidExclude` event. It was previously ignored.
+- TTL deadlines and withdrawn consent are enforced while an invalid annotation pauses replication.
+
+### Security
+
+- Replaced the Kyverno example policies, which Kyverno rejected as invalid, with a `ValidatingAdmissionPolicy` that needs no extra components and is tested against a real API server.
+
 ## [1.0.0-rc.3] - 2026-12-23
 
 ### Fixed

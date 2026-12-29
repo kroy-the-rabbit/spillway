@@ -14,7 +14,7 @@ The Helm chart sets these from the `controller` values. Print the live list with
 | `--sync-period` | `5m` | Periodic informer resync interval |
 | `--self-heal-interval` | `45s` | Per-object self-heal fallback requeue interval (`0` disables) |
 | `--orphan-audit-interval` | `0` | Periodic audit that deletes orphaned annotation-managed replicas (`0` disables) |
-| `--protected-namespaces` | `""` (`kube-system`) | Namespaces protected from wildcards and globs. Explicit names and matching label selectors still apply. |
+| `--protected-namespaces` | `""` (`kube-system`) | Namespaces that wildcards and globs never match. Explicit names and label selectors need a matching `accept-from`. |
 | `--require-namespace-consent` | `false` | Deny by default: namespaces must opt in via `accept-from` to receive replicas |
 | `--allow-force-adopt` | `false` | Honor the `force-adopt` annotation on sources |
 | `--annotation-deny-prefixes` | `""` (built-in list) | Comma-separated annotation key prefixes never copied to replicas; replaces the built-in list when set |
@@ -63,6 +63,8 @@ Spillway records Kubernetes Events (`events.k8s.io`) on the source object or pro
 | `ReplicationSkipped` | Normal | Source | Targets were skipped because of pre-existing unmanaged objects |
 | `ReplicationFailed` | Warning | Source, profile | One or more targets could not be written |
 | `InvalidSelector` | Warning | Source, profile | The namespace label selector could not be parsed |
+| `InvalidExclude` | Warning | Source, profile | An excluded namespace is not a name or `*` pattern; replication is paused |
+| `InvalidTTL` | Warning | Source | `replica-ttl` is not a positive Go duration; replication is paused |
 
 ```bash
 kubectl get events -n platform --field-selector involvedObject.name=shared-api-token

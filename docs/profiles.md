@@ -42,7 +42,7 @@ spec:
 |-------|------|-------------|
 | `targetNamespaces` | `[]string` | Namespace names or globs, same syntax as `replicate-to`. Union with `targetSelector`. |
 | `targetSelector` | `LabelSelector` | Select target namespaces by label. `matchExpressions` operators must be `In`, `NotIn`, `Exists`, or `DoesNotExist`. |
-| `excludeNamespaces` | `[]string` | Names or globs never targeted. Exclusions always win. |
+| `excludeNamespaces` | `[]string` | Names or globs never targeted. Exclusions always win. An entry that is not a name or `*` pattern pauses the profile. |
 | `sources` | `[]ProfileSource` | Required, at least one entry. Each source is replicated independently. |
 | `sources[].kind` | `Secret` or `ConfigMap` | Kind of the source object. |
 | `sources[].name` | `string` | Name of the source in the profile's namespace. Required. |
@@ -64,7 +64,7 @@ The profile reconciler:
 
 Profile replicas carry `spillway.kroy.io/profile-ref` and are independent of annotation-based cleanup. The two mechanisms never interfere with each other.
 
-Protected namespaces (`kube-system` by default) are skipped for globs and `all`. An explicit name or a matching label selector can include them.
+Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source.
 
 ## Status
 
@@ -72,7 +72,7 @@ Protected namespaces (`kube-system` by default) are skipped for globs and `all`.
 |-------|-------------|
 | `status.replicatedNamespaces` | Namespaces with at least one successfully reconciled replica in the last pass. |
 | `status.conditions[type=SourcesAvailable]` | `True` when every source is available, `False` for missing or already managed sources, and `Unknown` on a source read error. |
-| `status.conditions[type=Ready]` | `True` when the last sync completed without errors, including when sources were missing. Check `SourcesAvailable` separately. |
+| `status.conditions[type=Ready]` | `True` when the last sync completed without errors, including when sources were missing. Check `SourcesAvailable` separately. `False` with reason `InvalidExclude` when `excludeNamespaces` is invalid. |
 
 ```bash
 kubectl get swp -n platform

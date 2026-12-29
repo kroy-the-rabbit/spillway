@@ -90,6 +90,16 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	include := buildTargetSelector(profile.Spec.TargetNamespaces)
 	exclude := buildTargetSelector(profile.Spec.ExcludeNamespaces)
 
+	// An invalid exclusion pauses writes. Cleanup still runs, so consent and
+	// target changes keep revoking access.
+	excludeErr := validateExcludeTokens(profile.Spec.ExcludeNamespaces)
+	if excludeErr != nil {
+		recordReplicationOutcome("Profile", modeProfile, "invalid_exclude", 1)
+		log.Info("invalid excludeNamespaces; replication paused until it is fixed", "error", excludeErr.Error())
+		r.Recorder.Eventf(&profile, nil, corev1.EventTypeWarning, "InvalidExclude", "Reconcile",
+			"Invalid excludeNamespaces, replication paused: %v", excludeErr)
+	}
+
 	var matchingSel labels.Selector
 	if profile.Spec.TargetSelector != nil {
 		sel, err := metav1.LabelSelectorAsSelector(profile.Spec.TargetSelector)
@@ -110,6 +120,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	sync := profileSync{
 		profileRef: profileRef,
+		paused:     excludeErr != nil,
 		targets:    targets,
 		desired:    make(map[string]struct{}),
 		replicated: make(map[string]struct{}),
@@ -158,18 +169,25 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		ObservedGeneration: profile.Generation,
 		LastTransitionTime: now,
 	}
-	if len(errs) == 0 {
+	switch {
+	case excludeErr != nil:
+		readyCond.Status = metav1.ConditionFalse
+		readyCond.Reason = "InvalidExclude"
+		readyCond.Message = fmt.Sprintf("Replication paused: invalid excludeNamespaces: %v.", excludeErr)
+	case len(errs) == 0:
 		readyCond.Status = metav1.ConditionTrue
 		readyCond.Reason = "SyncSucceeded"
 		readyCond.Message = "All sources synced successfully."
-	} else {
+	default:
 		readyCond.Status = metav1.ConditionFalse
 		readyCond.Reason = "SyncFailed"
 		readyCond.Message = fmt.Sprintf("Encountered %d error(s) during replication.", len(errs))
 	}
 
 	previous := profile.Status.DeepCopy()
-	profile.Status.ReplicatedNamespaces = slices.Sorted(maps.Keys(sync.replicated))
+	if !sync.paused {
+		profile.Status.ReplicatedNamespaces = slices.Sorted(maps.Keys(sync.replicated))
+	}
 	apimeta.SetStatusCondition(&profile.Status.Conditions, sourcesAvailableCond)
 	apimeta.SetStatusCondition(&profile.Status.Conditions, readyCond)
 	if !equality.Semantic.DeepEqual(*previous, profile.Status) {
@@ -191,7 +209,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	result := ctrl.Result{}
-	if len(errs) == 0 && r.SelfHealInterval > 0 {
+	if len(errs) == 0 && !sync.paused && r.SelfHealInterval > 0 {
 		result.RequeueAfter = r.SelfHealInterval
 	}
 	return result, errors.Join(errs...)
@@ -201,6 +219,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // must not turn an in-scope replica into a deletion candidate.
 type profileSync struct {
 	profileRef       string
+	paused           bool
 	targets          []*corev1.Namespace
 	desired          map[string]struct{}
 	replicated       map[string]struct{}
@@ -230,13 +249,13 @@ func syncProfileSource[T client.Object](
 
 	kf := keyFilterFromLists(spec.IncludeKeys, spec.ExcludeKeys)
 	for _, ns := range sync.targets {
-		if !checkNamespaceConsentWithKind(ns, spec.Kind, namespace, spec.Name, r.Opts.RequireNamespaceConsent) {
+		if !checkNamespaceConsentWithKind(ns, spec.Kind, namespace, spec.Name, r.Opts.requiresConsent(ns.Name)) {
 			recordReplicationOutcome(spec.Kind, modeProfile, "consent_denied", 1)
 			auditLog(log, auditConsentDeny, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, "namespace consent denies source")
 			continue
 		}
 		sync.desired[sourceFromValue(spec.Kind, ns.Name, spec.Name)] = struct{}{}
-		if readErr != nil {
+		if readErr != nil || sync.paused {
 			continue
 		}
 

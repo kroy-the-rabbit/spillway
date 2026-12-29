@@ -33,7 +33,8 @@ replicas in any namespace.
 **Recommendation:** Review the ClusterRole carefully before deploying and
 restrict `spillway.kroy.io/replicate-to` and
 `spillway.kroy.io/replicate-to-matching` annotations to trusted namespace
-owners via admission policy (e.g. Kyverno or OPA Gatekeeper).
+owners with the example `ValidatingAdmissionPolicy` in
+`examples/admission-policies/`.
 
 ### Secrets readable by the controller
 
@@ -118,7 +119,7 @@ opt-in, run the controller with `--require-namespace-consent`. Namespaces
 must then set the `spillway.kroy.io/accept-from` annotation to receive
 replicas.
 
-Protected namespaces (default `kube-system`) are excluded from wildcard and glob matches. Explicit names and matching label selectors can still target them. Set `--protected-namespaces` to the full comma-separated list, including `kube-system` to retain the default.
+Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source. Set `--protected-namespaces` to the full comma-separated list, including `kube-system` to retain the default.
 
 The `force-adopt` annotation is disabled by default. Enable it only with
 `--allow-force-adopt` and after reviewing admission policies to limit who

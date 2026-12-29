@@ -64,13 +64,20 @@ func reconcileObject[T client.Object](
 	excludeSelector := listExcludeSelector(src)
 	matchingSel, err := listMatchingSelector(src)
 	if err != nil && !deleting {
-		recordReplicationOutcome(cfg.kind, modeAnnotation, "invalid_selector", 1)
-		log.Info("invalid replicate-to-matching selector; skipping until annotation is fixed", "error", err.Error())
-		if recorder != nil {
-			recorder.Eventf(src, nil, corev1.EventTypeWarning, "InvalidSelector", "Reconcile",
-				"Invalid %s annotation: %v", AnnotationReplicateToMatching, err)
+		reportInvalidAnnotation(log, recorder, src, cfg.kind, "invalid_selector", "InvalidSelector", AnnotationReplicateToMatching, err)
+		// The targets are unknown, so check only the namespaces already served.
+		items, err := cfg.listReplicas(ctx, c, cfg.replicaSourceFieldIdx, desc.sourceFrom())
+		if err != nil {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, nil
+		for _, obj := range items {
+			selector.exact[obj.GetNamespace()] = struct{}{}
+		}
+		targets, err := resolveTargetNamespaces(ctx, c, selector, excludeSelector, nil, cfg.kind, desc.namespace, desc.name, cfg.Opts)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return pauseReplication(ctx, c, log, cfg, desc, src, targets)
 	}
 	if deleting || (selector.empty() && matchingSel == nil) {
 		if controllerutil.ContainsFinalizer(src, FinalizerName) {
@@ -95,6 +102,16 @@ func reconcileObject[T client.Object](
 	}
 	logTargetSync(log, desc, targets)
 
+	if err := validateExcludeAnnotation(src); err != nil {
+		reportInvalidAnnotation(log, recorder, src, cfg.kind, "invalid_exclude", "InvalidExclude", AnnotationExcludeNS, err)
+		return pauseReplication(ctx, c, log, cfg, desc, src, targets)
+	}
+	ttl, hasTTL, err := parseReplicaTTL(src)
+	if err != nil {
+		reportInvalidAnnotation(log, recorder, src, cfg.kind, "invalid_ttl", "InvalidTTL", AnnotationReplicaTTL, err)
+		return pauseReplication(ctx, c, log, cfg, desc, src, targets)
+	}
+
 	// forceAdopt is only honoured when the operator has explicitly enabled it
 	// via --allow-force-adopt. Without the flag the annotation is silently
 	// ignored and the conflict path is taken instead.
@@ -105,7 +122,6 @@ func reconcileObject[T client.Object](
 			"force-adopt annotation present but --allow-force-adopt is disabled")
 	}
 	kf := parseKeyFilter(src)
-	ttl, hasTTL := parseReplicaTTL(src)
 
 	// If TTL was removed, clear the expiry state recorded on the source.
 	if !hasTTL && (src.GetAnnotations()[AnnotationExpiredNamespaces] != "" || src.GetAnnotations()[AnnotationReplacementExpiry] != "") {
@@ -308,6 +324,83 @@ func reconcileObject[T client.Object](
 		}
 	}
 	return result, errors.Join(errs...)
+}
+
+func reportInvalidAnnotation(log logr.Logger, recorder events.EventRecorder, src client.Object, kind, outcome, reason, annotation string, err error) {
+	recordReplicationOutcome(kind, modeAnnotation, outcome, 1)
+	log.Info("invalid annotation; replication paused until it is fixed", "annotation", annotation, "error", err.Error())
+	if recorder != nil {
+		recorder.Eventf(src, nil, corev1.EventTypeWarning, reason, "Reconcile",
+			"Invalid %s annotation, replication paused: %v", annotation, err)
+	}
+}
+
+// pauseReplication never writes replicas. It deletes those outside the allowed
+// namespaces, so revocation still works, and enforces recorded TTL deadlines.
+func pauseReplication[T client.Object](
+	ctx context.Context,
+	c client.Client,
+	log logr.Logger,
+	cfg reconcileConfig[T],
+	desc sourceDescriptor,
+	src T,
+	allowed []string,
+) (ctrl.Result, error) {
+	keep := make(map[string]struct{}, len(allowed))
+	for _, ns := range allowed {
+		keep[ns] = struct{}{}
+	}
+	if _, err := cleanupReplicas(ctx, c, log, cfg, desc, keep); err != nil {
+		return ctrl.Result{}, err
+	}
+	if src.GetAnnotations()[AnnotationReplicaTTL] == "" {
+		return ctrl.Result{}, nil
+	}
+	items, err := cfg.listReplicas(ctx, c, cfg.replicaSourceFieldIdx, desc.sourceFrom())
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	now := time.Now()
+	recorded := parseExpiredNamespaces(src)
+	known := len(recorded)
+	var expired []T
+	var next time.Duration
+	for _, obj := range items {
+		if _, ok := keep[obj.GetNamespace()]; !ok || !matchesSource(obj, desc.kind, desc.namespace, desc.name) {
+			continue
+		}
+		expiry, err := time.Parse(time.RFC3339, obj.GetAnnotations()[AnnotationExpiresAt])
+		if err != nil {
+			continue
+		}
+		if left := expiry.Add(replicaTTLGracePeriod).Sub(now); left > 0 {
+			if next == 0 || left < next {
+				next = left
+			}
+			continue
+		}
+		expired = append(expired, obj)
+		recorded[obj.GetNamespace()] = struct{}{}
+	}
+	// Record the expiry before deleting the replica that proves it.
+	if len(recorded) != known {
+		ann := copyStringMap(src.GetAnnotations())
+		ann[AnnotationExpiredNamespaces] = formatNamespaceSet(recorded)
+		src.SetAnnotations(ann)
+		if err := c.Update(ctx, src); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	for _, obj := range expired {
+		if err := safeDelete(ctx, c, obj); err != nil {
+			return ctrl.Result{}, err
+		}
+		auditLog(log, auditExpire, modeAnnotation, cfg.kind, desc.namespace, desc.name, obj.GetNamespace(),
+			"replica TTL elapsed; namespace marked permanently expired")
+		CleanupDeletesTotal.WithLabelValues(cfg.kind).Inc()
+		ReconcileChangesTotal.WithLabelValues(cfg.kind, "delete").Inc()
+	}
+	return ctrl.Result{RequeueAfter: next}, nil
 }
 
 // cleanupReplicas deletes all replicas for a given source that are not in the

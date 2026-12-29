@@ -55,11 +55,11 @@ func TestConfigMapReconcileSmoke_AllRespectsDefaultExcludes(t *testing.T) {
 	}
 }
 
-func TestConfigMapReconcileSmoke_ExplicitKubeSystemIncludeOverridesDefault(t *testing.T) {
+func TestConfigMapReconcileSmoke_ExplicitKubeSystemIncludeWithConsent(t *testing.T) {
 	ctx := context.Background()
 	c, scheme := newCMSmokeClient(t,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "platform"}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system"}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", Annotations: map[string]string{AnnotationAcceptFrom: "*/platform/*"}}},
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "shared-config",

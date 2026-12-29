@@ -5,9 +5,9 @@ import "strings"
 // Options holds runtime security policy settings applied to all reconcilers.
 // Values are injected by main via CLI flags and are read-only after startup.
 type Options struct {
-	// ProtectedNamespaces is the set of namespace names that are shielded from
-	// wildcard/glob/"all" replication unless the namespace is explicitly named
-	// as a target. Defaults to {"kube-system"} when nil.
+	// ProtectedNamespaces is the set of namespace names that wildcards, globs
+	// and "all" never match. Explicit names and label selectors reach them only
+	// with a matching accept-from annotation. Defaults to {"kube-system"} when nil.
 	ProtectedNamespaces map[string]struct{}
 
 	// RequireNamespaceConsent, when true, changes the default namespace consent
@@ -51,6 +51,13 @@ func (o Options) effectiveProtectedNamespaces() map[string]struct{} {
 		return o.ProtectedNamespaces
 	}
 	return map[string]struct{}{"kube-system": {}}
+}
+
+// requiresConsent reports whether a namespace without an accept-from annotation
+// must be refused.
+func (o Options) requiresConsent(namespace string) bool {
+	_, protected := o.effectiveProtectedNamespaces()[namespace]
+	return protected || o.RequireNamespaceConsent
 }
 
 // effectiveAnnotationDenyPrefixes returns the deny prefix list to use,

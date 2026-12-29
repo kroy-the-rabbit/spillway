@@ -21,6 +21,9 @@ Rolling back to 0.6.x after step 3 requires re-adding `v1alpha1` to the CRD, so 
 - Remove any blank `include-keys` annotations intended to copy every key. A blank annotation now selects zero keys.
 - Point profiles at the original Secret or ConfigMap. Profiles skip sources that are themselves Spillway replicas and clean up their downstream copies.
 - Review projected typed Secrets and immutable replicas. If the projected Secret type or immutable data changes, Spillway replaces the managed replica. Clients must tolerate a brief absence and a new UID.
+- Add `accept-from` to protected namespaces (`kube-system` by default) that should keep their replicas. Without a matching annotation, Spillway deletes replicas there.
+- Find sources with an invalid `replica-ttl` (for example `7d`) or an `exclude-namespaces` pattern using anything but `*`. They were ignored before and now pause replication.
+- Check namespaces with an empty `accept-from`. It now accepts nothing. Remove the annotation to accept everything.
 - Check numeric Helm overrides. `controller.selfHealInterval=0` disables fallback reconciliation, and `podDisruptionBudget.maxUnavailable=0` prevents voluntary disruptions.
 
 ## Compatibility promise (1.x)

@@ -65,7 +65,7 @@ func TestResolveTargetNamespaces_ExplicitKubeSystemOverride(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{ObjectMeta: objectMeta("source")},
-		&corev1.Namespace{ObjectMeta: objectMeta("kube-system")},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", Annotations: map[string]string{AnnotationAcceptFrom: "*"}}},
 	).Build()
 
 	got, err := resolveTargetNamespaces(context.Background(), c, parseTargetSelector("kube-* , kube-system"), targetSelector{}, nil, "Secret", "source", "", Options{})
@@ -164,7 +164,7 @@ func TestResolveTargetNamespaces_LabelAndNameUnion(t *testing.T) {
 	}
 }
 
-func TestResolveTargetNamespaces_LabelSelectorKubeSystemBypass(t *testing.T) {
+func TestResolveTargetNamespaces_LabelSelectorKubeSystemWithConsent(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("add core scheme: %v", err)
@@ -172,7 +172,11 @@ func TestResolveTargetNamespaces_LabelSelectorKubeSystemBypass(t *testing.T) {
 
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{ObjectMeta: objectMeta("source")},
-		&corev1.Namespace{ObjectMeta: objectMetaLabels("kube-system", map[string]string{"spillway-target": "yes"})},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:        "kube-system",
+			Labels:      map[string]string{"spillway-target": "yes"},
+			Annotations: map[string]string{AnnotationAcceptFrom: "Secret/source/*"},
+		}},
 	).Build()
 
 	sel, err := labels.Parse("spillway-target=yes")
@@ -185,7 +189,7 @@ func TestResolveTargetNamespaces_LabelSelectorKubeSystemBypass(t *testing.T) {
 		t.Fatalf("resolve targets: %v", err)
 	}
 	if len(got) != 1 || got[0] != "kube-system" {
-		t.Fatalf("expected label match to bypass kube-system protection, got=%v", got)
+		t.Fatalf("expected label match with consent to include kube-system, got=%v", got)
 	}
 }
 
@@ -383,7 +387,7 @@ func TestNamespaceChangeAffectsSource_ProtectedNamespaceRequiresExplicitOrLabelM
 		t.Fatalf("unexpected error for label source: %v", err)
 	}
 	if !got {
-		t.Fatal("expected label match to bypass kube-system protection")
+		t.Fatal("expected label match with consent to include kube-system")
 	}
 }
 

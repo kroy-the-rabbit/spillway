@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -129,6 +130,20 @@ func buildTargetSelector(names []string) targetSelector {
 	}
 	sort.Strings(sel.globs)
 	return sel
+}
+
+// namespaceToken matches a namespace name or a "*" glob over names.
+var namespaceToken = regexp.MustCompile(`^[a-z0-9*-]+$`)
+
+// validateExcludeTokens rejects entries that can never match a namespace. An
+// ignored exclusion would expose data to the namespace it was meant to shield.
+func validateExcludeTokens(names []string) error {
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" && !namespaceToken.MatchString(name) {
+			return fmt.Errorf("%q is not a namespace name or a pattern using only \"*\"", name)
+		}
+	}
+	return nil
 }
 
 func (s targetSelector) empty() bool {
@@ -286,17 +301,21 @@ func parseKeySet(raw string) map[string]struct{} {
 // Replica TTL
 // ---------------------------------------------------------------------------
 
-// parseReplicaTTL reads the replica-ttl annotation from a source object.
-func parseReplicaTTL(obj metav1.Object) (time.Duration, bool) {
+// parseReplicaTTL reads the replica-ttl annotation from a source object. The
+// bool reports whether a TTL is set, which stays true when its value is invalid.
+func parseReplicaTTL(obj metav1.Object) (time.Duration, bool, error) {
 	raw := obj.GetAnnotations()[AnnotationReplicaTTL]
 	if raw == "" {
-		return 0, false
+		return 0, false, nil
 	}
 	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		return 0, false
+	if err != nil {
+		return 0, true, err
 	}
-	return d, true
+	if d <= 0 {
+		return 0, true, fmt.Errorf("duration %q must be positive", raw)
+	}
+	return d, true, nil
 }
 
 // parseExpiredNamespaces returns the set of namespaces recorded in the
@@ -372,7 +391,9 @@ func setReplacementExpiry(obj metav1.Object, m map[string]time.Time) {
 //
 // Supported formats for the AnnotationAcceptFrom value (comma-separated):
 //   - Absent annotation        → accept all when denyByDefault is false;
-//     deny all when denyByDefault is true (require-namespace-consent mode).
+//     deny all when denyByDefault is true (require-namespace-consent mode or
+//     a protected namespace).
+//   - Empty value              → deny all.
 //   - "all" or "*"             → explicitly accept all.
 //   - "Kind/namespace/name"    → match on kind, namespace, and name; each
 //     segment supports the "*" wildcard (e.g. "Secret/platform/*" or
@@ -383,8 +404,8 @@ func checkNamespaceConsentWithKind(ns *corev1.Namespace, srcKind, srcNamespace, 
 	if ns == nil {
 		return !denyByDefault
 	}
-	raw := ns.GetAnnotations()[AnnotationAcceptFrom]
-	if raw == "" {
+	raw, present := ns.GetAnnotations()[AnnotationAcceptFrom]
+	if !present {
 		// No annotation: honour the configured default consent mode.
 		return !denyByDefault
 	}
@@ -437,7 +458,7 @@ func resolveTargetNamespaces(
 	}
 	var targets []string
 	for _, ns := range candidates {
-		if checkNamespaceConsentWithKind(ns, sourceKind, sourceNamespace, sourceName, opts.RequireNamespaceConsent) {
+		if checkNamespaceConsentWithKind(ns, sourceKind, sourceNamespace, sourceName, opts.requiresConsent(ns.Name)) {
 			targets = append(targets, ns.Name)
 		}
 	}
@@ -979,6 +1000,10 @@ func listMatchingSelector(obj metav1.Object) (labels.Selector, error) {
 
 func listExcludeSelector(obj metav1.Object) targetSelector {
 	return parseTargetSelector(obj.GetAnnotations()[AnnotationExcludeNS])
+}
+
+func validateExcludeAnnotation(obj metav1.Object) error {
+	return validateExcludeTokens(strings.Split(obj.GetAnnotations()[AnnotationExcludeNS], ","))
 }
 
 func isForceAdopt(obj metav1.Object) bool {

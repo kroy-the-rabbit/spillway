@@ -87,8 +87,7 @@ Replicas are marked with:
 - Source labels are copied to replicas (annotation-based mode).
 - Spillway copies annotations except for its own controls and [denied prefixes](https://spillway.kroy.io/operations/#annotation-filtering).
 - Spillway ignores already managed replicas as reconciliation sources (prevents loops).
-- `kube-system` is protected by default for `all`/glob name targeting.
-- Explicitly naming `kube-system` in `replicate-to` or matching it via `replicate-to-matching` can include it.
+- Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source.
 
 ## SpillwayProfile CRD
 
