@@ -48,7 +48,7 @@ func main() {
 	flag.StringVar(&protectedNamespaces, "protected-namespaces", "", "Comma-separated list of namespace names that wildcards never match and that otherwise need a matching accept-from annotation (default: kube-system).")
 	flag.BoolVar(&requireNamespaceConsent, "require-namespace-consent", false, "Deny-by-default: namespaces must opt in via accept-from annotation to receive replicas.")
 	flag.BoolVar(&allowForceAdopt, "allow-force-adopt", false, "Allow sources with force-adopt annotation to overwrite pre-existing unmanaged objects.")
-	flag.StringVar(&annotationDenyPrefixes, "annotation-deny-prefixes", "", "Comma-separated annotation key prefixes never copied to replicas (overrides built-in defaults when set).")
+	flag.StringVar(&annotationDenyPrefixes, "annotation-deny-prefixes", "", "Comma-separated annotation and label key prefixes never copied to replicas (overrides built-in defaults when set).")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -86,7 +86,8 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "spillway.spillway.kroy.io",
-		Cache:                  cache.Options{SyncPeriod: &syncPeriod},
+		// Nothing reads managedFields, and they can outweigh the data they describe.
+		Cache: cache.Options{SyncPeriod: &syncPeriod, DefaultTransform: cache.TransformStripManagedFields()},
 	})
 	if err != nil {
 		ctrl.Log.Error(err, "unable to start manager")

@@ -140,7 +140,7 @@ controller:
 | `controller.requireNamespaceConsent` | `false` | Deny-by-default namespace consent |
 | `controller.allowForceAdopt` | `false` | Allow force-adopt annotation |
 | `controller.protectedNamespaces` | `""` | Comma-separated protected namespace names |
-| `controller.annotationDenyPrefixes` | `""` | Comma-separated annotation prefix denylist |
+| `controller.annotationDenyPrefixes` | `""` | Comma-separated annotation and label prefix denylist |
 | `resources.requests.cpu` | `50m` | CPU request |
 | `resources.requests.memory` | `64Mi` | Memory request |
 | `resources.limits.cpu` | `500m` | CPU limit |

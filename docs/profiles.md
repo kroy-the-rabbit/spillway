@@ -72,7 +72,7 @@ Wildcards and globs never match protected namespaces (default `kube-system`). Ex
 |-------|-------------|
 | `status.replicatedNamespaces` | Namespaces with at least one successfully reconciled replica in the last pass. |
 | `status.conditions[type=SourcesAvailable]` | `True` when every source is available, `False` for missing or already managed sources, and `Unknown` on a source read error. |
-| `status.conditions[type=Ready]` | `True` when the last sync completed without errors, including when sources were missing. Check `SourcesAvailable` separately. `False` with reason `InvalidExclude` when `excludeNamespaces` is invalid. |
+| `status.conditions[type=Ready]` | `True` when every source was copied to every consenting target. Otherwise `False`, with reason `SyncFailed`, `SourceMissing`, `TargetConflict` (an object not owned by the profile exists), `InvalidExclude` or `InvalidSelector`. Targets refused by consent are counted in the message. |
 
 ```bash
 kubectl get swp -n platform

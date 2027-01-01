@@ -24,6 +24,8 @@ Rolling back to 0.6.x after step 3 requires re-adding `v1alpha1` to the CRD, so 
 - Add `accept-from` to protected namespaces (`kube-system` by default) that should keep their replicas. Without a matching annotation, Spillway deletes replicas there.
 - Find sources with an invalid `replica-ttl` (for example `7d`) or an `exclude-namespaces` pattern using anything but `*`. They were ignored before and now pause replication.
 - Check namespaces with an empty `accept-from`. It now accepts nothing. Remove the annotation to accept everything.
+- Check labels that replicas need. Labels with a [denied prefix](operations.md#annotation-filtering), such as `argocd.argoproj.io/`, are no longer copied and are removed from existing replicas.
+- Check alerts and health checks on profiles. `Ready` is now `False` when a source is missing or a target holds an object the profile does not own.
 - Check numeric Helm overrides. `controller.selfHealInterval=0` disables fallback reconciliation, and `podDisruptionBudget.maxUnavailable=0` prevents voluntary disruptions.
 
 ## Compatibility promise (1.x)

@@ -51,11 +51,21 @@ For the move from 0.x to 1.0, read [Upgrading](upgrading.md) first.
 
 ### Uninstall
 
-```bash
-helm uninstall spillway --namespace spillway-system
-```
+Uninstall in this order. Sources and profiles carry a Spillway finalizer, so once the controller is gone, deleting them or their namespaces hangs.
 
-`helm uninstall` removes the controller, but does not remove previously created replicas. Remove source annotations (or delete `SpillwayProfile` resources) before uninstall if you want Spillway to clean them up first.
+1. Delete every `SpillwayProfile`, and remove `replicate-to` and `replicate-to-matching` from every source. Replicas are deleted.
+2. Wait until this prints nothing (requires `jq`):
+   ```bash
+   kubectl get secrets,configmaps,spillwayprofiles -A -o json | jq -r '.items[]
+     | select(.metadata.finalizers // [] | index("spillway.kroy.io/finalizer"))
+     | "\(.kind) \(.metadata.namespace)/\(.metadata.name)"'
+   ```
+3. Remove the release:
+   ```bash
+   helm uninstall spillway --namespace spillway-system
+   ```
+
+If the controller is already gone and a deletion hangs, reinstall Spillway and let it finish the cleanup.
 
 ## Production configuration
 
@@ -111,6 +121,10 @@ helm upgrade spillway oci://ghcr.io/kroy-the-rabbit/charts/spillway \
 
 Add `networkPolicy.ingress` rules if your scraper runs in another namespace.
 
+### Memory
+
+Each pod caches every Secret and ConfigMap in the cluster in full, including Helm release Secrets. Raise `resources.limits.memory` (default `256Mi`) on large clusters. Size it from observed usage and alert on `OOMKilled` restarts.
+
 ### Namespace consent and force-adopt
 
 Both are off by default. Enable them through the `controller` values; see [Security](security.md) for what they do.
@@ -137,7 +151,7 @@ controller:
 | `controller.requireNamespaceConsent` | `false` | Deny-by-default namespace consent |
 | `controller.allowForceAdopt` | `false` | Allow the `force-adopt` annotation |
 | `controller.protectedNamespaces` | `""` | Comma-separated protected namespace names (`kube-system` when empty) |
-| `controller.annotationDenyPrefixes` | `""` | Comma-separated annotation prefixes never copied to replicas (overrides the built-in list) |
+| `controller.annotationDenyPrefixes` | `""` | Comma-separated annotation and label prefixes never copied to replicas (overrides the built-in list) |
 | `resources.requests.cpu` | `50m` | CPU request |
 | `resources.requests.memory` | `64Mi` | Memory request |
 | `resources.limits.cpu` | `500m` | CPU limit |

@@ -8,13 +8,27 @@ To report a vulnerability, use GitHub [Security Advisories](https://github.com/k
 
 Spillway requires a `ClusterRole` with cluster-wide read access to `Secrets`, `ConfigMaps`, `Namespaces`, and `SpillwayProfiles`, plus cluster-wide write access to replicated `Secrets` and `ConfigMaps`, `spillwayprofiles/status`, and `spillwayprofiles/finalizers`. Leader election uses a namespaced `Role` limited to its own `Lease`. The cluster-wide access is by design: the controller must be able to read source objects and write replicas in any namespace.
 
-The controller watches Secrets across the cluster, including objects without replication annotations. Principals that can act as its service account have the same access. Restrict who can impersonate the account or run workloads under it.
+The controller watches Secrets across the cluster, including objects without replication annotations. Principals that can act as its service account have the same access: treat the account as cluster admin. Restrict who can impersonate the account or run workloads under it.
 
 Recommendations:
 
 - Review the ClusterRole before deploying.
 - Follow least privilege for the controller's ServiceAccount.
 - Restrict `spillway.kroy.io/replicate-to`, `spillway.kroy.io/replicate-to-matching`, and `SpillwayProfile` creation to trusted principals via admission policy (see below).
+
+## Shared clusters
+
+The defaults suit clusters where everyone who can create Secrets is trusted. Anyone who can create a Secret can otherwise place one in any unprotected namespace, with labels other controllers may act on. On a multi-tenant cluster:
+
+1. Require consent and protect system namespaces:
+   ```yaml
+   controller:
+     requireNamespaceConsent: true
+     protectedNamespaces: "kube-system,kube-public,spillway-system,argocd,cert-manager"
+   ```
+2. Apply the [admission policy](#admission-policies).
+3. Limit write access to `SpillwayProfile`.
+4. Pin the image by digest and [verify it](#supply-chain).
 
 ## Authorization model
 
@@ -62,7 +76,7 @@ controller:
 
 ### Annotation filtering
 
-Spillway never copies `kubectl.kubernetes.io/`, `helm.sh/`, `argocd.argoproj.io/`, and other controller-specific annotation prefixes to replicas. The full default list and the override are in [Operations](operations.md#annotation-filtering).
+Spillway never copies annotations or labels with `kubectl.kubernetes.io/`, `helm.sh/`, `argocd.argoproj.io/`, and other controller-specific prefixes to replicas. The full default list and the override are in [Operations](operations.md#annotation-filtering).
 
 ## Admission policies
 

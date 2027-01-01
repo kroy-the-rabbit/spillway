@@ -37,6 +37,10 @@ annotations:
       description: "An empty accept-from annotation accepts nothing"
     - kind: fixed
       description: "Invalid replica-ttl and exclusion values pause replication instead of being ignored"
+    - kind: changed
+      description: "Profiles report Ready=False for missing sources and target conflicts"
+    - kind: security
+      description: "Stop copying labels with denied prefixes, such as argocd.argoproj.io, to replicas"
     - kind: security
       description: "Replace the Kyverno examples with a tested ValidatingAdmissionPolicy"
   artifacthub.io/maintainers: |

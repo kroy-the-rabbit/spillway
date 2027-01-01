@@ -452,18 +452,37 @@ func resolveTargetNamespaces(
 	sourceName string,
 	opts Options,
 ) ([]string, error) {
+	targets, _, err := resolveConsentingNamespaces(ctx, c, include, exclude, matchingSel, sourceKind, sourceNamespace, sourceName, opts)
+	return targets, err
+}
+
+// resolveConsentingNamespaces also returns the targeted namespaces that refuse
+// the source.
+func resolveConsentingNamespaces(
+	ctx context.Context,
+	c client.Client,
+	include targetSelector,
+	exclude targetSelector,
+	matchingSel labels.Selector,
+	sourceKind string,
+	sourceNamespace string,
+	sourceName string,
+	opts Options,
+) (targets, denied []string, err error) {
 	candidates, err := resolveNamespaceCandidates(ctx, c, include, exclude, matchingSel, sourceNamespace, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var targets []string
 	for _, ns := range candidates {
 		if checkNamespaceConsentWithKind(ns, sourceKind, sourceNamespace, sourceName, opts.requiresConsent(ns.Name)) {
 			targets = append(targets, ns.Name)
+		} else {
+			denied = append(denied, ns.Name)
 		}
 	}
 	sort.Strings(targets)
-	return targets, nil
+	sort.Strings(denied)
+	return targets, denied, nil
 }
 
 // Keep the namespace snapshot used for selection so profiles can evaluate
@@ -573,14 +592,14 @@ func copyByteMap(in map[string][]byte) map[string][]byte {
 	return out
 }
 
-// filteredAnnotations copies source annotations onto replicas, stripping:
-//   - all spillway.kroy.io/* control annotations
-//   - any annotation whose key starts with a prefix in denyPrefixes
+// filteredMetadata copies source annotations or labels onto replicas, stripping:
+//   - all spillway.kroy.io/* control keys
+//   - any key that starts with a prefix in denyPrefixes
 //
-// This prevents policy engine, injector, and workload controller annotations
+// This prevents policy engine, injector, and workload controller metadata
 // from leaking across namespace boundaries via replicas. Pass nil denyPrefixes
 // to use only the built-in spillway prefix filter (legacy behaviour).
-func filteredAnnotations(source map[string]string, denyPrefixes []string) map[string]string {
+func filteredMetadata(source map[string]string, denyPrefixes []string) map[string]string {
 	out := map[string]string{}
 	for k, v := range source {
 		if strings.HasPrefix(k, "spillway.kroy.io/") {
@@ -613,6 +632,13 @@ func matchesSource(obj metav1.Object, kind, namespace, name string) bool {
 	ann := obj.GetAnnotations()
 	return isManagedReplica(obj) && !isProfileReplica(obj) &&
 		ann[AnnotationSourceFrom] == sourceFromValue(kind, namespace, name)
+}
+
+// isReplicaOnly reports whether the controller must leave the object alone as a
+// source. Replicas never carry the finalizer. An object with both was an active
+// source before it was marked as managed, and still has to be released.
+func isReplicaOnly(obj client.Object) bool {
+	return isManagedReplica(obj) && !controllerutil.ContainsFinalizer(obj, FinalizerName)
 }
 
 // isProfileReplica returns true for replicas created by a SpillwayProfile.
@@ -662,7 +688,7 @@ type sourceDescriptor struct {
 }
 
 func (d sourceDescriptor) targetAnnotations(sourceAnnotations map[string]string, denyPrefixes []string) map[string]string {
-	ann := filteredAnnotations(sourceAnnotations, denyPrefixes)
+	ann := filteredMetadata(sourceAnnotations, denyPrefixes)
 	ann[AnnotationManagedBy] = ManagedByValue
 	ann[AnnotationSourceFrom] = d.sourceFrom()
 	return ann
@@ -791,11 +817,11 @@ func enqueueProfileFromReplicaDelete(
 func sourceObjectPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(e event.CreateEvent) bool {
-			return e.Object != nil && !isManagedReplica(e.Object)
+			return e.Object != nil && !isReplicaOnly(e.Object)
 		},
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			// A profile also needs to drop a source that became a replica.
-			return e.ObjectNew != nil && (!isManagedReplica(e.ObjectNew) ||
+			return e.ObjectNew != nil && (!isReplicaOnly(e.ObjectNew) ||
 				(e.ObjectOld != nil && !isManagedReplica(e.ObjectOld)))
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {

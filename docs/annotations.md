@@ -163,7 +163,7 @@ metadata:
 
 ## Behavior notes
 
-- Source labels are copied to replicas (annotation-based mode).
+- Source labels are copied to replicas (annotation-based mode), except keys with a denied prefix such as `argocd.argoproj.io/`.
 - Spillway-specific annotations are not copied to replicas; non-Spillway annotations are copied, except keys with a denied prefix (see [Operations](operations.md#annotation-filtering)).
 - Spillway ignores already managed replicas as reconciliation sources (prevents loops).
 - Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source.

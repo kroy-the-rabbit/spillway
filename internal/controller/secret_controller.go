@@ -73,7 +73,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, err
 	}
 
-	if isManagedReplica(&src) {
+	if isReplicaOnly(&src) {
 		return ctrl.Result{}, nil
 	}
 
@@ -123,9 +123,8 @@ func (r *SecretReconciler) auditOrphanedSecretReplicas(ctx context.Context) erro
 		var src corev1.Secret
 		if err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &src); err != nil {
 			if apierrors.IsNotFound(err) {
-				r.Log.Info("deleting orphaned Secret replica: source no longer exists",
-					"replica", client.ObjectKeyFromObject(replica).String(),
-					"source", sourceFrom)
+				auditLog(r.Log, auditCleanup, modeAnnotation, "Secret", ns, name, replica.Namespace,
+					"source no longer exists; deleting orphaned replica")
 				if delErr := safeDelete(ctx, r.Client, replica); delErr != nil {
 					r.Log.Error(delErr, "failed to delete orphaned Secret replica")
 				}

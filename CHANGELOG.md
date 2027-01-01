@@ -13,6 +13,18 @@ First stable release. The 1.x [compatibility promise](https://spillway.kroy.io/u
 ### Changed
 
 - Security fixes are provided for 1.x only. 0.6.x is no longer supported.
+- A profile's `Ready` condition is `False` when a source is missing, a target holds an object the profile does not own, or `targetSelector` is invalid. It previously stayed `True` or kept its old value.
+- The controller drops `managedFields` from its cache, which lowers memory use.
+
+### Fixed
+
+- A source marked with `managed-by: spillway` releases its finalizer and replicas. It previously blocked deletion.
+- The audit log records profile replica deletions, orphan deletions, consent denials for annotated sources, and adoptions.
+- Uninstall documentation covers the finalizers that block deletion once the controller is gone.
+
+### Security
+
+- `--annotation-deny-prefixes` and its defaults also apply to labels, so a source can no longer pass labels such as `argocd.argoproj.io/secret-type` to other namespaces.
 
 ## [1.0.0-rc.4] - 2026-12-28
 

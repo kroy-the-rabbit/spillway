@@ -8,8 +8,6 @@ import "github.com/go-logr/logr"
 const (
 	auditCreate      = "create"
 	auditUpdate      = "update"
-	auditDelete      = "delete"
-	auditSkip        = "skip"
 	auditConflict    = "conflict"
 	auditAdopt       = "adopt"
 	auditExpire      = "ttl_expire"
@@ -29,7 +27,7 @@ const (
 //
 // Log fields:
 //
-//	action          — what happened (create, update, delete, skip, conflict, …)
+//	action          — what happened (create, update, conflict, cleanup, …)
 //	mode            — "annotation" or "profile"
 //	sourceKind      — Secret or ConfigMap
 //	sourceNamespace — namespace of the source object

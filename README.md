@@ -84,7 +84,7 @@ Replicas are marked with:
 
 ## Behavior notes
 
-- Source labels are copied to replicas (annotation-based mode).
+- Source labels are copied to replicas (annotation-based mode), except keys with a denied prefix such as `argocd.argoproj.io/`.
 - Spillway copies annotations except for its own controls and [denied prefixes](https://spillway.kroy.io/operations/#annotation-filtering).
 - Spillway ignores already managed replicas as reconciliation sources (prevents loops).
 - Wildcards and globs never match protected namespaces (default `kube-system`). Explicit names and label selectors reach them only if the namespace has an `accept-from` annotation that matches the source.
@@ -174,11 +174,11 @@ helm install spillway ./charts/spillway \
 
 ### Uninstall
 
+Remove every `SpillwayProfile` and every `replicate-to` and `replicate-to-matching` annotation first, and let cleanup finish. Otherwise Spillway's finalizer blocks deletion of those objects and their namespaces. Follow the [uninstall steps](https://spillway.kroy.io/install/#uninstall), then run:
+
 ```bash
 helm uninstall spillway --namespace spillway-system
 ```
-
-`helm uninstall` removes the controller, but does not proactively remove previously created replicas. Remove source annotations (or delete SpillwayProfile resources) before uninstall if you want Spillway to clean them up first.
 
 ## Production configuration
 
@@ -309,6 +309,8 @@ In addition to controller-runtime metrics, Spillway exports:
 
 - Spillway uses cluster-wide watches/lists for `Secrets`, `ConfigMaps`, and `Namespaces`; scope and permissions are cluster-level.
 - Cleanup is source-driven; if you uninstall without removing source annotations or SpillwayProfile resources first, existing replicas remain.
+- Sources and profiles carry a finalizer. Without a running controller, deleting them or their namespaces hangs; see [Uninstall](https://spillway.kroy.io/install/#uninstall).
+- Deleting a source deletes all its replicas, even if you recreate it right away. Update sources in place.
 
 ## Compatibility promise (1.x)
 

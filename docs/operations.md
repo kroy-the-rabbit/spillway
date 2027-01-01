@@ -17,14 +17,14 @@ The Helm chart sets these from the `controller` values. Print the live list with
 | `--protected-namespaces` | `""` (`kube-system`) | Namespaces that wildcards and globs never match. Explicit names and label selectors need a matching `accept-from`. |
 | `--require-namespace-consent` | `false` | Deny by default: namespaces must opt in via `accept-from` to receive replicas |
 | `--allow-force-adopt` | `false` | Honor the `force-adopt` annotation on sources |
-| `--annotation-deny-prefixes` | `""` (built-in list) | Comma-separated annotation key prefixes never copied to replicas; replaces the built-in list when set |
+| `--annotation-deny-prefixes` | `""` (built-in list) | Comma-separated annotation and label key prefixes never copied to replicas; replaces the built-in list when set |
 | `--version` | `false` | Print the version and exit |
 
 Logging flags come from controller-runtime's zap integration: `--zap-log-level`, `--zap-encoder`, `--zap-devel`, `--zap-stacktrace-level`, `--zap-time-encoding`. `--kubeconfig` selects a kubeconfig file when running out of cluster.
 
 ### Annotation filtering
 
-Non-Spillway annotations on a source are copied to its replicas, except keys that start with a denied prefix. The built-in list is:
+Non-Spillway annotations and labels on a source are copied to its replicas, except keys that start with a denied prefix. The built-in list is:
 
 ```text
 kubectl.kubernetes.io/
@@ -72,7 +72,7 @@ kubectl get events -n platform --field-selector involvedObject.name=shared-api-t
 
 ## Audit log
 
-Every create, update, delete, skip, conflict, adoption, expiry, cleanup, and consent denial is logged as a structured `replication audit` line with the fields `action`, `mode`, `sourceKind`, `sourceNamespace`, `sourceName`, `targetNamespace`, and `reason`. Actions are `create`, `update`, `delete`, `skip`, `conflict`, `adopt`, `ttl_expire`, `cleanup`, `consent_denied`, and `force_adopt_disabled`. Log format and field names are not covered by the compatibility promise.
+Every create, update, conflict, adoption, expiry, cleanup, and consent denial is logged as a structured `replication audit` line with the fields `action`, `mode`, `sourceKind`, `sourceNamespace`, `sourceName`, `targetNamespace`, and `reason`. Actions are `create`, `update`, `conflict`, `adopt`, `ttl_expire`, `cleanup`, `consent_denied`, and `force_adopt_disabled`. Log format and field names are not covered by the compatibility promise.
 
 ## Run locally (out-of-cluster)
 
@@ -86,4 +86,6 @@ This uses the local kubeconfig and requires cluster-wide permissions equivalent 
 
 - Spillway uses cluster-wide watches/lists for `Secrets`, `ConfigMaps`, and `Namespaces`; scope and permissions are cluster-level.
 - Cleanup is source-driven; if you uninstall without removing source annotations or `SpillwayProfile` resources first, existing replicas remain.
+- Sources and profiles carry a finalizer. Without a running controller, deleting them or their namespaces hangs; see [Uninstall](install.md#uninstall).
+- Deleting a source deletes all its replicas, even if you recreate it right away. Update sources in place.
 - Expired TTL replicas are not recreated; see [Replica TTL](annotations.md#replica-ttl).

@@ -371,13 +371,13 @@ func TestProfileReconcileSmoke_ConditionsSetOnMissingSource(t *testing.T) {
 		t.Fatalf("get profile: %v", err)
 	}
 
-	// Ready should be True (no sync error, just source missing).
+	// A profile that cannot copy every source is not ready.
 	readyCond := apimeta.FindStatusCondition(updated.Status.Conditions, ProfileConditionReady)
 	if readyCond == nil {
 		t.Fatal("expected Ready condition to be set")
 	}
-	if readyCond.Status != metav1.ConditionTrue {
-		t.Errorf("expected Ready=True when source simply missing (no error), got %v", readyCond.Status)
+	if readyCond.Status != metav1.ConditionFalse || readyCond.Reason != "SourceMissing" {
+		t.Errorf("expected Ready=False with SourceMissing, got %v (%s)", readyCond.Status, readyCond.Reason)
 	}
 
 	// SourcesAvailable should be False.

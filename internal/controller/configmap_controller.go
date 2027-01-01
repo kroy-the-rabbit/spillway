@@ -74,7 +74,7 @@ func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return ctrl.Result{}, err
 	}
 
-	if isManagedReplica(&src) {
+	if isReplicaOnly(&src) {
 		return ctrl.Result{}, nil
 	}
 
@@ -124,9 +124,8 @@ func (r *ConfigMapReconciler) auditOrphanedConfigMapReplicas(ctx context.Context
 		var src corev1.ConfigMap
 		if err := r.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, &src); err != nil {
 			if apierrors.IsNotFound(err) {
-				r.Log.Info("deleting orphaned ConfigMap replica: source no longer exists",
-					"replica", client.ObjectKeyFromObject(replica).String(),
-					"source", sourceFrom)
+				auditLog(r.Log, auditCleanup, modeAnnotation, "ConfigMap", ns, name, replica.Namespace,
+					"source no longer exists; deleting orphaned replica")
 				if delErr := safeDelete(ctx, r.Client, replica); delErr != nil {
 					r.Log.Error(delErr, "failed to delete orphaned ConfigMap replica")
 				}

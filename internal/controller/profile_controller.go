@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -92,8 +93,10 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// An invalid exclusion pauses writes. Cleanup still runs, so consent and
 	// target changes keep revoking access.
-	excludeErr := validateExcludeTokens(profile.Spec.ExcludeNamespaces)
-	if excludeErr != nil {
+	var pauseReason string
+	var pauseErr error
+	if excludeErr := validateExcludeTokens(profile.Spec.ExcludeNamespaces); excludeErr != nil {
+		pauseReason, pauseErr = "InvalidExclude", fmt.Errorf("invalid excludeNamespaces: %w", excludeErr)
 		recordReplicationOutcome("Profile", modeProfile, "invalid_exclude", 1)
 		log.Info("invalid excludeNamespaces; replication paused until it is fixed", "error", excludeErr.Error())
 		r.Recorder.Eventf(&profile, nil, corev1.EventTypeWarning, "InvalidExclude", "Reconcile",
@@ -105,12 +108,17 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		sel, err := metav1.LabelSelectorAsSelector(profile.Spec.TargetSelector)
 		if err != nil {
 			recordReplicationOutcome("Profile", modeProfile, "invalid_selector", 1)
-			log.Info("invalid targetSelector", "error", err.Error())
+			log.Info("invalid targetSelector; replication paused until it is fixed", "error", err.Error())
 			r.Recorder.Eventf(&profile, nil, corev1.EventTypeWarning, "InvalidSelector", "Reconcile",
-				"Invalid targetSelector: %v", err)
-			return ctrl.Result{}, nil
+				"Invalid targetSelector, replication paused: %v", err)
+			pauseReason, pauseErr = "InvalidSelector", fmt.Errorf("invalid targetSelector: %w", err)
+			// The targets are unknown, so check only the namespaces already served.
+			if err := r.includeServedNamespaces(ctx, profileRef, include); err != nil {
+				return ctrl.Result{}, err
+			}
+		} else {
+			matchingSel = sel
 		}
-		matchingSel = sel
 	}
 
 	// Resolve candidate target namespaces first, then enforce accept-from per source.
@@ -120,7 +128,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	sync := profileSync{
 		profileRef: profileRef,
-		paused:     excludeErr != nil,
+		paused:     pauseErr != nil,
 		targets:    targets,
 		desired:    make(map[string]struct{}),
 		replicated: make(map[string]struct{}),
@@ -170,14 +178,25 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		LastTransitionTime: now,
 	}
 	switch {
-	case excludeErr != nil:
+	case pauseErr != nil:
 		readyCond.Status = metav1.ConditionFalse
-		readyCond.Reason = "InvalidExclude"
-		readyCond.Message = fmt.Sprintf("Replication paused: invalid excludeNamespaces: %v.", excludeErr)
+		readyCond.Reason = pauseReason
+		readyCond.Message = fmt.Sprintf("Replication paused: %v.", pauseErr)
+	case len(errs) == 0 && sync.missingSources > 0:
+		readyCond.Status = metav1.ConditionFalse
+		readyCond.Reason = "SourceMissing"
+		readyCond.Message = sourcesAvailableCond.Message
+	case len(errs) == 0 && sync.conflicts > 0:
+		readyCond.Status = metav1.ConditionFalse
+		readyCond.Reason = "TargetConflict"
+		readyCond.Message = fmt.Sprintf("Skipped %d replica(s): an object not owned by this profile already exists.", sync.conflicts)
 	case len(errs) == 0:
 		readyCond.Status = metav1.ConditionTrue
 		readyCond.Reason = "SyncSucceeded"
 		readyCond.Message = "All sources synced successfully."
+		if sync.denied > 0 {
+			readyCond.Message = fmt.Sprintf("All sources synced. %d replica(s) refused by namespace consent.", sync.denied)
+		}
 	default:
 		readyCond.Status = metav1.ConditionFalse
 		readyCond.Reason = "SyncFailed"
@@ -225,6 +244,8 @@ type profileSync struct {
 	replicated       map[string]struct{}
 	changed          int
 	missingSources   int
+	conflicts        int
+	denied           int
 	sourceReadFailed bool
 	errs             []error
 }
@@ -252,6 +273,7 @@ func syncProfileSource[T client.Object](
 		if !checkNamespaceConsentWithKind(ns, spec.Kind, namespace, spec.Name, r.Opts.requiresConsent(ns.Name)) {
 			recordReplicationOutcome(spec.Kind, modeProfile, "consent_denied", 1)
 			auditLog(log, auditConsentDeny, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, "namespace consent denies source")
+			sync.denied++
 			continue
 		}
 		sync.desired[sourceFromValue(spec.Kind, ns.Name, spec.Name)] = struct{}{}
@@ -282,6 +304,7 @@ func syncProfileSource[T client.Object](
 		if isOwnershipConflict(err) {
 			recordReplicationOutcome(spec.Kind, modeProfile, "conflict", 1)
 			auditLog(log, auditConflict, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, err.Error())
+			sync.conflicts++
 			continue
 		}
 		if err != nil {
@@ -298,6 +321,25 @@ func syncProfileSource[T client.Object](
 			auditLog(log, action, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, "")
 		}
 	}
+}
+
+// includeServedNamespaces adds the namespaces that hold replicas of the profile.
+func (r *ProfileReconciler) includeServedNamespaces(ctx context.Context, profileRef string, include targetSelector) error {
+	secrets, err := secretReconcileConfig().listReplicas(ctx, r.Client, secretProfileRefFieldIdx, profileRef)
+	if err != nil {
+		return err
+	}
+	configMaps, err := configMapReconcileConfig().listReplicas(ctx, r.Client, configMapProfileRefFieldIdx, profileRef)
+	if err != nil {
+		return err
+	}
+	for _, obj := range secrets {
+		include.exact[obj.Namespace] = struct{}{}
+	}
+	for _, obj := range configMaps {
+		include.exact[obj.Namespace] = struct{}{}
+	}
+	return nil
 }
 
 // cleanupStaleProfileReplicas deletes profile-owned replicas not present in desired.
@@ -326,6 +368,9 @@ func cleanupProfileKind[T client.Object](ctx context.Context, r *ProfileReconcil
 			errs = append(errs, err)
 			continue
 		}
+		profileNamespace, _, _ := strings.Cut(profileRef, "/")
+		auditLog(r.Log.WithValues("profile", profileRef), auditCleanup, modeProfile, cfg.kind, profileNamespace, obj.GetName(), obj.GetNamespace(),
+			"replica no longer in desired set; deleting")
 		CleanupDeletesTotal.WithLabelValues(cfg.kind).Inc()
 		ReconcileChangesTotal.WithLabelValues(cfg.kind, "delete").Inc()
 	}

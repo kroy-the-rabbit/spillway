@@ -59,7 +59,8 @@ func reconcileObject[T client.Object](
 	}
 
 	// A broken selector must never strand a terminating source on our finalizer.
-	deleting := !src.GetDeletionTimestamp().IsZero()
+	// Neither may a source that someone marked as managed.
+	deleting := !src.GetDeletionTimestamp().IsZero() || isManagedReplica(src)
 	selector := listTargetSelector(src)
 	excludeSelector := listExcludeSelector(src)
 	matchingSel, err := listMatchingSelector(src)
@@ -96,9 +97,13 @@ func reconcileObject[T client.Object](
 		}
 	}
 
-	targets, err := resolveTargetNamespaces(ctx, c, selector, excludeSelector, matchingSel, cfg.kind, src.GetNamespace(), src.GetName(), cfg.Opts)
+	targets, denied, err := resolveConsentingNamespaces(ctx, c, selector, excludeSelector, matchingSel, cfg.kind, src.GetNamespace(), src.GetName(), cfg.Opts)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	for _, ns := range denied {
+		recordReplicationOutcome(cfg.kind, modeAnnotation, "consent_denied", 1)
+		auditLog(log, auditConsentDeny, modeAnnotation, cfg.kind, src.GetNamespace(), src.GetName(), ns, "namespace consent denies source")
 	}
 	logTargetSync(log, desc, targets)
 
@@ -157,10 +162,12 @@ func reconcileObject[T client.Object](
 		target.SetName(src.GetName())
 		target.SetNamespace(ns)
 		var expiry time.Time
+		adopted := false
 		op, syncErr := writeReplica(ctx, c, target, func() error {
 			if err := ensureManagedOwnership(target, desc, forceAdopt); err != nil {
 				return err
 			}
+			adopted = target.GetResourceVersion() != "" && !isManagedReplica(target)
 			// Check the very same object that passed the ownership check.
 			// An adopted object starts a fresh TTL, regardless of its annotations.
 			if hasTTL {
@@ -188,7 +195,7 @@ func reconcileObject[T client.Object](
 					nextExpiry = deadline
 				}
 			}
-			lbls := copyStringMap(src.GetLabels())
+			lbls := filteredMetadata(src.GetLabels(), cfg.Opts.effectiveAnnotationDenyPrefixes())
 			lbls[LabelManagedBy] = ManagedByValue
 			target.SetLabels(lbls)
 			target.SetAnnotations(desc.targetAnnotations(src.GetAnnotations(), cfg.Opts.effectiveAnnotationDenyPrefixes()))
@@ -234,7 +241,11 @@ func reconcileObject[T client.Object](
 			action := reconcileActionFromOperationResult(op)
 			if action != "" {
 				recordReplicationOutcome(cfg.kind, modeAnnotation, "success", 1)
-				auditLog(log, action, modeAnnotation,
+				auditAction := action
+				if adopted {
+					auditAction = auditAdopt
+				}
+				auditLog(log, auditAction, modeAnnotation,
 					cfg.kind, src.GetNamespace(), src.GetName(), ns, "")
 				ReconcileChangesTotal.WithLabelValues(cfg.kind, action).Inc()
 			}

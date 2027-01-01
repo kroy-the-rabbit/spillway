@@ -22,7 +22,7 @@ type Options struct {
 	// pre-existing, unmanaged objects in target namespaces.
 	AllowForceAdopt bool
 
-	// AnnotationDenyPrefixes lists annotation key prefixes that are never
+	// AnnotationDenyPrefixes lists annotation and label key prefixes that are never
 	// copied to replicas. This prevents policy engine, service mesh injector,
 	// or workload controller annotations from leaking across namespace
 	// boundaries. Defaults to DefaultAnnotationDenyPrefixes when nil.

@@ -68,7 +68,7 @@ controller:
   # -- Comma-separated list of namespace names that wildcards never match and that
   # otherwise need a matching accept-from annotation. Defaults to kube-system when empty.
   protectedNamespaces: ""
-  # -- Comma-separated annotation key prefixes that are never copied to replicas.
+  # -- Comma-separated annotation and label key prefixes that are never copied to replicas.
   # Overrides the built-in default list when set.
   annotationDenyPrefixes: ""
   # -- Address for the Prometheus metrics endpoint. Set to "0" to disable the
