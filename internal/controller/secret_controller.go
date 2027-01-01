@@ -33,6 +33,7 @@ type SecretReconciler struct {
 	// Opts holds cluster-level security policy settings.
 	Opts Options
 
+	skips     skipTracker
 	auditMu   sync.Mutex
 	lastAudit time.Time
 }
@@ -68,6 +69,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	var src corev1.Secret
 	if err := r.Get(ctx, req.NamespacedName, &src); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.skips.report(log, modeAnnotation, sourceFromValue("Secret", req.Namespace, req.Name), nil)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -79,6 +81,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	cfg := secretReconcileConfig()
 	cfg.Opts = r.Opts
+	cfg.skips = &r.skips
 	result, err := reconcileObject(ctx, r.Client, log, r.Recorder, r.SelfHealInterval, cfg, &src)
 	if err != nil {
 		return result, err

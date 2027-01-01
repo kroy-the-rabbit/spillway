@@ -72,7 +72,7 @@ kubectl get events -n platform --field-selector involvedObject.name=shared-api-t
 
 ## Audit log
 
-Every create, update, conflict, adoption, expiry, cleanup, and consent denial is logged as a structured `replication audit` line with the fields `action`, `mode`, `sourceKind`, `sourceNamespace`, `sourceName`, `targetNamespace`, and `reason`. Actions are `create`, `update`, `conflict`, `adopt`, `ttl_expire`, `cleanup`, `consent_denied`, and `force_adopt_disabled`. Log format and field names are not covered by the compatibility promise.
+Every create, update, conflict, adoption, expiry, cleanup, and consent denial is logged as a structured `replication audit` line with the fields `action`, `mode`, `sourceKind`, `sourceNamespace`, `sourceName`, `targetNamespace`, and `reason`. Skipped targets (`conflict`, `consent_denied`, `force_adopt_disabled`) are logged when they first occur or change, and again after a controller restart. Actions are `create`, `update`, `conflict`, `adopt`, `ttl_expire`, `cleanup`, `consent_denied`, and `force_adopt_disabled`. Log format and field names are not covered by the compatibility promise.
 
 ## Run locally (out-of-cluster)
 

@@ -20,10 +20,15 @@ First stable release. The 1.x [compatibility promise](https://spillway.kroy.io/u
 
 - A source marked with `managed-by: spillway` releases its finalizer and replicas. It previously blocked deletion.
 - The audit log records profile replica deletions, orphan deletions, consent denials for annotated sources, and adoptions.
+- Terminating namespaces are no longer targeted. They caused repeated errors and set profiles to `Ready=False`.
+- Skipped targets are logged once in the audit log, not on every self-heal pass.
 - Uninstall documentation covers the finalizers that block deletion once the controller is gone.
 
 ### Security
 
+- A blank `replicate-to-matching` value, such as a single space, selects nothing. It previously selected every unprotected namespace.
+- Service account token Secrets are copied as `Opaque`. Copies with the original type could be deleted and recreated in a loop.
+- The release workflow requires CI to have passed for the tagged commit.
 - `--annotation-deny-prefixes` and its defaults also apply to labels, so a source can no longer pass labels such as `argocd.argoproj.io/secret-type` to other namespaces.
 
 ## [1.0.0-rc.4] - 2026-12-28

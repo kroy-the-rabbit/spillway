@@ -33,6 +33,7 @@ type ConfigMapReconciler struct {
 	// Opts holds cluster-level security policy settings.
 	Opts Options
 
+	skips     skipTracker
 	auditMu   sync.Mutex
 	lastAudit time.Time
 }
@@ -69,6 +70,7 @@ func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	var src corev1.ConfigMap
 	if err := r.Get(ctx, req.NamespacedName, &src); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.skips.report(log, modeAnnotation, sourceFromValue("ConfigMap", req.Namespace, req.Name), nil)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -80,6 +82,7 @@ func (r *ConfigMapReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	cfg := configMapReconcileConfig()
 	cfg.Opts = r.Opts
+	cfg.skips = &r.skips
 	result, err := reconcileObject(ctx, r.Client, log, r.Recorder, r.SelfHealInterval, cfg, &src)
 	if err != nil {
 		return result, err

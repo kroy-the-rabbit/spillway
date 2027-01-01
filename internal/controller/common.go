@@ -247,6 +247,10 @@ func projectSecretData(srcType corev1.SecretType, data map[string][]byte, kf key
 		valid = has(corev1.DockerConfigJsonKey)
 	case corev1.SecretTypeDockercfg:
 		valid = has(corev1.DockerConfigKey)
+	case corev1.SecretTypeServiceAccountToken:
+		// Kubernetes owns this type: it deletes copies without a matching
+		// ServiceAccount and issues new tokens into copies that have one.
+		valid = false
 	}
 	if !valid {
 		return corev1.SecretTypeOpaque, projected
@@ -508,6 +512,9 @@ func resolveNamespaceCandidates(
 				}
 				return nil, err
 			}
+			if !ns.DeletionTimestamp.IsZero() {
+				continue
+			}
 			out = append(out, &ns)
 		}
 		return out, nil
@@ -535,7 +542,8 @@ func namespaceMatchesTargeting(
 	sourceNamespace string,
 	protectedNS map[string]struct{},
 ) bool {
-	if ns == nil {
+	// A terminating namespace rejects new objects.
+	if ns == nil || !ns.DeletionTimestamp.IsZero() {
 		return false
 	}
 	nsName := ns.Name
@@ -1017,7 +1025,8 @@ func listTargetSelector(obj metav1.Object) targetSelector {
 }
 
 func listMatchingSelector(obj metav1.Object) (labels.Selector, error) {
-	raw := obj.GetAnnotations()[AnnotationReplicateToMatching]
+	// labels.Parse reads a blank selector as "every namespace".
+	raw := strings.TrimSpace(obj.GetAnnotations()[AnnotationReplicateToMatching])
 	if raw == "" {
 		return nil, nil
 	}

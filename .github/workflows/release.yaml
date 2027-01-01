@@ -6,6 +6,7 @@ on:
       - "v*"
 
 permissions:
+  actions: read # confirm CI passed for the tagged commit
   contents: write
   packages: write
   id-token: write # keyless cosign signing via GitHub OIDC
@@ -20,6 +21,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # CI runs the envtest, race, lint, vulnerability and kind e2e jobs. Tag a
+      # commit only after its push to main has passed.
+      - name: Require green CI for this commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha="$(git rev-parse HEAD)"
+          passed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yaml/runs?head_sha=${sha}&event=push&status=success" --jq '.total_count')"
+          if [[ "$passed" -lt 1 ]]; then
+            echo "::error::CI has not passed for ${sha}"
+            exit 1
+          fi
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

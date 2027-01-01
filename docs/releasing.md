@@ -20,9 +20,10 @@ This page is for maintainers cutting a release. Spillway uses tag-driven semanti
 2. Make sure `CHANGELOG.md` has an entry under `## [Unreleased]` for every user-facing change. The [Changelog](changelog.md) page on this site is rendered from that file.
 3. Run `make bump VERSION=X.Y.Z` (without `v`). This is the only supported way to change the version: it stamps `charts/spillway/Chart.yaml` (`version`, `appVersion`), `config/default/kustomization.yaml` (`newTag`), `README.md`, and `docs/install.md`, rolls `[Unreleased]` in `CHANGELOG.md` into a dated `[X.Y.Z]` section, then verifies they all agree. CI runs `make check-version` on every push. `docs/install.md` is the only docs page that carries the version literal; keep it that way.
 4. Commit changes.
-5. Create a signed tag: `git tag -s vX.Y.Z -m "Release vX.Y.Z"`.
-6. Push branch and tag.
-7. GitHub Actions publishes:
+5. Push `main` and wait for CI to pass. The release workflow fails if CI has not passed for the tagged commit.
+6. Create a signed tag: `git tag -s vX.Y.Z -m "Release vX.Y.Z"`.
+7. Push the tag.
+8. GitHub Actions publishes:
     - GitHub release artifacts (Linux binaries + checksums)
     - Container image to `ghcr.io/kroy-the-rabbit/spillway`
     - Helm OCI chart to `ghcr.io/kroy-the-rabbit/charts/spillway`

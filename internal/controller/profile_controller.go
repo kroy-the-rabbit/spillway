@@ -53,6 +53,8 @@ type ProfileReconciler struct {
 	SelfHealInterval time.Duration
 	// Opts holds cluster-level security policy settings.
 	Opts Options
+
+	skips skipTracker
 }
 
 func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -61,6 +63,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	var profile spillwayv1.SpillwayProfile
 	if err := r.Get(ctx, req.NamespacedName, &profile); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.skips.report(log, modeProfile, req.String(), nil)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -132,6 +135,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		targets:    targets,
 		desired:    make(map[string]struct{}),
 		replicated: make(map[string]struct{}),
+		skips:      make(map[skipKey]string),
 	}
 	for _, spec := range profile.Spec.Sources {
 		switch spec.Kind {
@@ -145,6 +149,7 @@ func (r *ProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 	}
 
+	r.skips.report(log, modeProfile, profileRef, sync.skips)
 	errs := sync.errs
 	if cleanErr := r.cleanupStaleProfileReplicas(ctx, profileRef, sync.desired); cleanErr != nil {
 		errs = append(errs, cleanErr)
@@ -246,6 +251,7 @@ type profileSync struct {
 	missingSources   int
 	conflicts        int
 	denied           int
+	skips            map[skipKey]string
 	sourceReadFailed bool
 	errs             []error
 }
@@ -272,7 +278,7 @@ func syncProfileSource[T client.Object](
 	for _, ns := range sync.targets {
 		if !checkNamespaceConsentWithKind(ns, spec.Kind, namespace, spec.Name, r.Opts.requiresConsent(ns.Name)) {
 			recordReplicationOutcome(spec.Kind, modeProfile, "consent_denied", 1)
-			auditLog(log, auditConsentDeny, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, "namespace consent denies source")
+			sync.skips[skipKey{auditConsentDeny, spec.Kind, namespace, spec.Name, ns.Name}] = "namespace consent denies source"
 			sync.denied++
 			continue
 		}
@@ -303,7 +309,7 @@ func syncProfileSource[T client.Object](
 		}, nil)
 		if isOwnershipConflict(err) {
 			recordReplicationOutcome(spec.Kind, modeProfile, "conflict", 1)
-			auditLog(log, auditConflict, modeProfile, spec.Kind, namespace, spec.Name, ns.Name, err.Error())
+			sync.skips[skipKey{auditConflict, spec.Kind, namespace, spec.Name, ns.Name}] = err.Error()
 			sync.conflicts++
 			continue
 		}

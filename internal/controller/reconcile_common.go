@@ -36,6 +36,9 @@ type reconcileConfig[T client.Object] struct {
 	// listReplicas lists all replicas for a given source descriptor.
 	listReplicas func(ctx context.Context, c client.Client, fieldIdx, sourceFrom string) ([]T, error)
 
+	// skips deduplicates audit entries for targets that stay skipped.
+	skips *skipTracker
+
 	// Opts contains cluster-level security policy settings for this reconcile run.
 	Opts Options
 }
@@ -101,9 +104,13 @@ func reconcileObject[T client.Object](
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	skips := map[skipKey]string{}
+	skip := func(action, ns, reason string) {
+		skips[skipKey{action, cfg.kind, src.GetNamespace(), src.GetName(), ns}] = reason
+	}
 	for _, ns := range denied {
 		recordReplicationOutcome(cfg.kind, modeAnnotation, "consent_denied", 1)
-		auditLog(log, auditConsentDeny, modeAnnotation, cfg.kind, src.GetNamespace(), src.GetName(), ns, "namespace consent denies source")
+		skip(auditConsentDeny, ns, "namespace consent denies source")
 	}
 	logTargetSync(log, desc, targets)
 
@@ -122,8 +129,7 @@ func reconcileObject[T client.Object](
 	// ignored and the conflict path is taken instead.
 	forceAdopt := cfg.Opts.AllowForceAdopt && isForceAdopt(src)
 	if !cfg.Opts.AllowForceAdopt && isForceAdopt(src) {
-		auditLog(log, auditForceDeny, modeAnnotation,
-			cfg.kind, src.GetNamespace(), src.GetName(), "",
+		skip(auditForceDeny, "",
 			"force-adopt annotation present but --allow-force-adopt is disabled")
 	}
 	kf := parseKeyFilter(src)
@@ -225,9 +231,7 @@ func reconcileObject[T client.Object](
 			failed[ns] = struct{}{}
 			if isOwnershipConflict(syncErr) {
 				recordReplicationOutcome(cfg.kind, modeAnnotation, "conflict", 1)
-				auditLog(log, auditConflict, modeAnnotation,
-					cfg.kind, src.GetNamespace(), src.GetName(), ns,
-					syncErr.Error())
+				skip(auditConflict, ns, syncErr.Error())
 				skippedConflicts++
 			} else {
 				recordReplicationOutcome(cfg.kind, modeAnnotation, "error", 1)
@@ -251,6 +255,8 @@ func reconcileObject[T client.Object](
 			}
 		}
 	}
+
+	cfg.skips.report(log, modeAnnotation, desc.sourceFrom(), skips)
 
 	// Prune expiredNS of namespaces that no longer exist in the cluster.
 	var prunedExpiredNS bool

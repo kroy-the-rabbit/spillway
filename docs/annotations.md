@@ -34,6 +34,7 @@ Spillway writes these markers itself; do not set them by hand:
 - `spillway.kroy.io/replicate-to-matching`
     - Kubernetes label selector for namespace labels (for example `env=prod` or `tier=frontend,region=us`)
     - Can be used together with `replicate-to`
+    - A blank value selects nothing
 - `spillway.kroy.io/exclude-namespaces`
     - Optional comma-separated exclusions, same syntax as `replicate-to`
     - Always takes precedence over include targeting
@@ -89,7 +90,7 @@ The controller ignores this annotation unless it runs with `--allow-force-adopt`
 
 An explicitly blank or comma-only `include-keys` annotation copies zero keys. Remove the annotation to copy all keys or use `exclude-keys`.
 
-For TLS, SSH, basic auth and Docker registry Secrets, Spillway uses `Opaque` when projection removes required keys. For example, a replica containing only `tls.crt` has type `Opaque`.
+Service account token Secrets are always copied as `Opaque`, because Kubernetes manages the original type. For TLS, SSH, basic auth and Docker registry Secrets, Spillway uses `Opaque` when projection removes required keys. For example, a replica containing only `tls.crt` has type `Opaque`.
 
 If a projection changes the Secret type or changes data on an immutable Secret or ConfigMap, Spillway replaces the replica it owns. Replacement gives the object a new UID and can briefly interrupt access. The replacement carries the existing TTL deadline. Ordinary updates keep the same UID.
 
