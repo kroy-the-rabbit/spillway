@@ -4,8 +4,8 @@ description: >
   Replicates Kubernetes Secrets and ConfigMaps across namespaces in near real
   time using source annotations or SpillwayProfile resources.
 type: application
-version: 1.0.0-rc.4
-appVersion: "1.0.0-rc.4"
+version: 1.0.0
+appVersion: "1.0.0"
 keywords:
   - kubernetes
   - secrets
@@ -29,12 +29,16 @@ annotations:
     - name: Source
       url: https://github.com/kroy-the-rabbit/spillway
   artifacthub.io/changes: |
+    - kind: added
+      description: "Serve SpillwayProfile at spillway.kroy.io/v1, with v1alpha1 deprecated"
+    - kind: changed
+      description: "Protected namespaces receive replicas only with a matching accept-from annotation"
+    - kind: changed
+      description: "An empty accept-from annotation accepts nothing"
     - kind: fixed
-      description: "Keep the original TTL deadline when a replica replacement fails and is retried"
+      description: "Invalid replica-ttl and exclusion values pause replication instead of being ignored"
     - kind: security
-      description: "Upgrade Go to 1.26.12"
-    - kind: security
-      description: "Limit lease access to a Role in the release namespace"
+      description: "Replace the Kyverno examples with a tested ValidatingAdmissionPolicy"
   artifacthub.io/maintainers: |
     - name: kroy
       email: kroy@kroy.io

@@ -14,9 +14,8 @@ within 7 days of triage.
 
 | Version | Supported |
 |---------|-----------|
-| Latest 1.0.0 release candidate | Yes |
-| 0.6.x   | Yes       |
-| < 0.6   | No        |
+| 1.x     | Yes       |
+| < 1.0   | No        |
 
 ## Security Considerations
 
@@ -63,7 +62,7 @@ The signing identity for a release tag `vX.Y.Z` is
 `https://github.com/kroy-the-rabbit/spillway/.github/workflows/release.yaml@refs/tags/vX.Y.Z`
 issued by `https://token.actions.githubusercontent.com`.
 
-Verify the container image (replace `<version>` with e.g. `0.5.1`):
+Verify the container image (replace `<version>` with e.g. `1.0.0`):
 
 ```sh
 cosign verify \

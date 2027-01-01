@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2027-01-01
+
+First stable release. The 1.x [compatibility promise](https://spillway.kroy.io/upgrading/#compatibility-promise-1x) applies from this version. The release candidate sections below list every change since 0.6.0.
+
+### Changed
+
+- Security fixes are provided for 1.x only. 0.6.x is no longer supported.
+
 ## [1.0.0-rc.4] - 2026-12-28
 
 ### Changed
@@ -212,7 +220,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reconcile cleanup now uses an indexed, bounded List instead of scanning all objects cluster-wide, improving scalability on clusters with many replicas.
 - RBAC updated for the `spillwayprofiles` resource in both the Kustomize manifests and the Helm chart; the release pipeline and Helm chart defaults now use `appVersion`-derived image tags.
 
-[Unreleased]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.4...HEAD
+[Unreleased]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.4...v1.0.0
 [1.0.0-rc.4]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/kroy-the-rabbit/spillway/compare/v1.0.0-rc.1...v1.0.0-rc.2
